@@ -13,6 +13,12 @@ from app.prompts import SYSTEM_PROMPT
 from app.sessions import detect_lang
 from app.tools import TOOL_SPECS, safe_filename
 
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch):
+    import app.agent as A
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+
+
 RISK = {"logistic_regression": 0.0065, "gradient_boosting": 0.0073, "mlp": 0.0067, "random_forest": 0.0049, "weighted_average": 0.0064}
 MAMMO = {
     "probability": 0.0312, "logit": -1.2, "decision": True, "threshold": 0.0144, "threshold_name": "balanced", "box": [1, 2, 3, 4],
@@ -161,7 +167,7 @@ def test_runaway_tool_loop_is_stopped():
 
 @pytest.mark.parametrize("key,status,kind", [("", None, "no_key"), ("k", 401, "auth"), ("k", 429, "rate_limit"), ("k", 503, "unavailable")])
 def test_llm_failures_give_a_message_and_keep_tool_cards(key, status, kind):
-    replies = [tool_call("estimate_clinical_risk", {}), status] if status else []
+    replies = ([tool_call("estimate_clinical_risk", {})] + ([status] * (3 if status == 429 else 1))) if status else []
     c, g, t = make(replies, key=key)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
     assert r["error"] == kind and r["text"]
@@ -172,7 +178,7 @@ def test_llm_failures_give_a_message_and_keep_tool_cards(key, status, kind):
 
 
 def test_failed_turn_does_not_pollute_history():
-    c, g, t = make([429, text("ok")])
+    c, g, t = make([401, text("ok")])
     c.post("/api/chat", data={"sessionId": "z", "message": "first"})
     c.post("/api/chat", data={"sessionId": "z", "message": "second"})
     msgs = [m for m in g.requests[1][0]["messages"] if m["role"] == "user"]
@@ -234,3 +240,43 @@ def test_prompt_and_tool_definitions_contain_the_contract():
     assert names == {"estimate_clinical_risk", "analyze_mammogram"}
     for t in TOOL_SPECS:
         assert len(t["function"]["description"]) > 300 and t["function"]["parameters"]["required"] == []
+
+
+def test_gpt_oss_gets_reasoning_effort_and_enough_tokens():
+    c, g, t = make([text("hi")])
+    c.post("/api/chat", data={"message": "hello"})
+    body = g.requests[0][0]
+    assert body["model"] == "openai/gpt-oss-120b" and body["reasoning_effort"] == "low" and body["max_tokens"] >= 1000
+
+
+def test_other_models_do_not_get_reasoning_effort():
+    c, g, t = make([text("hi")], groq_model="llama-3.3-70b-versatile")
+    c.post("/api/chat", data={"message": "hello"})
+    assert "reasoning_effort" not in g.requests[0][0]
+
+
+def test_rate_limit_is_retried_then_succeeds(monkeypatch):
+    import app.agent as A
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    c, g, t = make([429, 429, text("finally")])
+    r = c.post("/api/chat", data={"message": "hello"}).json()
+    assert r["text"] == "finally" and len(g.requests) == 3 and "error" not in r
+
+
+def test_rate_limit_gives_up_after_two_retries(monkeypatch):
+    import app.agent as A
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    c, g, t = make([429, 429, 429])
+    r = c.post("/api/chat", data={"message": "hello"}).json()
+    assert r["error"] == "rate_limit" and len(g.requests) == 3
+
+
+def test_dotenv_beats_stale_shell_variable(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("GROQ_API_KEY=gsk_from_file\n")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_stale_shell")
+    s = Settings.load(env)
+    assert s.groq_api_key == "gsk_from_file" and s.key_source == ".env"
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_shell_only")
+    s2 = Settings.load(tmp_path / "missing.env")
+    assert s2.groq_api_key == "gsk_shell_only" and s2.key_source == "environment"

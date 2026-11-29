@@ -42,7 +42,7 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "llm_key_configured": bool(s.groq_api_key), "llm_model": s.groq_model,
+        return {"ok": True, "llm_key_configured": bool(s.groq_api_key), "llm_key_source": s.key_source, "llm_model": s.groq_model,
                 "mock_tools": s.mock_tools, "tools_reachable": toolbox.reachable()}
 
     @app.post("/api/chat")

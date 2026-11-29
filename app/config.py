@@ -1,4 +1,4 @@
-"""Settings. Put your keys in a `.env` file next to this folder (copy .env.example). Real environment variables win over .env."""
+"""Settings. Put your keys in a `.env` file next to this folder (copy .env.example). The .env file WINS over leftover shell variables (a stale GROQ_API_KEY in the terminal used to override it silently)."""
 from __future__ import annotations
 
 import os
@@ -29,11 +29,13 @@ def _flag(v: str | None) -> bool:
 class Settings:
     # --- LLM (Groq) -------------------------------------------------------------------
     groq_api_key: str = ""                                    # GROQ_API_KEY   <- put your key here (in .env)
-    groq_model: str = "llama-3.3-70b-versatile"               # GROQ_MODEL     any Groq model that supports tool use
+    groq_model: str = "openai/gpt-oss-120b"                   # GROQ_MODEL     any Groq model with tool use available to YOUR account
     groq_base_url: str = "https://api.groq.com/openai/v1"     # GROQ_BASE_URL
     groq_timeout_s: float = 60.0
     temperature: float = 0.1                                  # low: the model explains, it must not improvise
-    max_tokens: int = 700
+    max_tokens: int = 1500                                    # gpt-oss spends part of this budget on reasoning tokens
+    reasoning_effort: str = "low"                             # GROQ_REASONING_EFFORT  low|medium|high (only sent to openai/gpt-oss-* models)
+    key_source: str = ""                                      # where GROQ_API_KEY came from (".env" / "environment"), for /api/health
     max_tool_rounds: int = 4
     # --- the two tool services (each runs as its own process, see README) ---------------
     risk_url: str = "http://127.0.0.1:8001"                   # RISK_URL      clinical risk service
@@ -49,16 +51,23 @@ class Settings:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
-        e = {**_load_dotenv(env_file or ROOT / ".env"), **os.environ}
+        file_env = _load_dotenv(env_file or ROOT / ".env")
+        e = {**os.environ, **file_env}                         # .env wins
         d = cls()
+        key = e.get("GROQ_API_KEY", "").strip()
+        source = ".env" if file_env.get("GROQ_API_KEY", "").strip() else ("environment" if key else "")
+        if source == ".env" and os.environ.get("GROQ_API_KEY", "").strip() not in ("", key):
+            print("NOTE: a different GROQ_API_KEY is set in the shell environment; the one in .env is used.")
         origins = tuple(o.strip() for o in e.get("CORS_ORIGINS", "*").split(",") if o.strip()) or ("*",)
         return cls(
-            groq_api_key=e.get("GROQ_API_KEY", "").strip(),
+            groq_api_key=key,
+            key_source=source,
             groq_model=e.get("GROQ_MODEL", d.groq_model),
             groq_base_url=e.get("GROQ_BASE_URL", d.groq_base_url).rstrip("/"),
             groq_timeout_s=float(e.get("GROQ_TIMEOUT_S", d.groq_timeout_s)),
             temperature=float(e.get("GROQ_TEMPERATURE", d.temperature)),
             max_tokens=int(e.get("GROQ_MAX_TOKENS", d.max_tokens)),
+            reasoning_effort=e.get("GROQ_REASONING_EFFORT", d.reasoning_effort).strip().lower(),
             max_tool_rounds=int(e.get("MAX_TOOL_ROUNDS", d.max_tool_rounds)),
             risk_url=e.get("RISK_URL", d.risk_url).rstrip("/"),
             mammo_url=e.get("MAMMO_URL", d.mammo_url).rstrip("/"),

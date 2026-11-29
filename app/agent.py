@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 
 import httpx
@@ -30,9 +31,11 @@ class GroqClient:
             raise GroqError("no_key", "GROQ_API_KEY is not set")
         payload: dict = {"model": self.s.groq_model, "messages": messages,
                          "temperature": self.s.temperature, "max_tokens": self.s.max_tokens}
+        if self.s.reasoning_effort in ("low", "medium", "high") and "gpt-oss" in self.s.groq_model:
+            payload["reasoning_effort"] = self.s.reasoning_effort          # keeps reasoning short so the answer fits in max_tokens
         if tools:
             payload.update(tools=tools, tool_choice=tool_choice, parallel_tool_calls=True)
-        for attempt in (1, 2):
+        for attempt in (1, 2, 3):
             try:
                 r = self.http.post(f"{self.s.groq_base_url}/chat/completions", json=payload,
                                    headers={"Authorization": f"Bearer {self.s.groq_api_key}"})
@@ -42,11 +45,22 @@ class GroqClient:
                 return r.json()["choices"][0]["message"]
             text = r.text[:500]
             if r.status_code == 400 and "tool_use_failed" in text and attempt == 1:
-                continue                                    # Llama sometimes emits a malformed tool call: one retry
+                continue                                    # a malformed tool call from the LLM: one retry
+            if r.status_code == 429 and attempt < 3:        # free-tier burst limit: wait a little and retry (twice at most)
+                time.sleep(self._retry_after(r))
+                continue
             kind = {401: "auth", 403: "auth", 429: "rate_limit"}.get(r.status_code, "tool_use_failed" if "tool_use_failed" in text
                                                                       else "bad_request" if r.status_code < 500 else "unavailable")
             raise GroqError(kind, text)
         raise GroqError("tool_use_failed")
+
+
+    @staticmethod
+    def _retry_after(r: httpx.Response) -> float:
+        try:
+            return min(max(float(r.headers.get("retry-after", "2")), 1.0), 10.0)
+        except ValueError:
+            return 2.0
 
 
 FALLBACK = {
