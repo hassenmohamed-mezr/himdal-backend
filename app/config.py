@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -17,6 +18,9 @@ def _load_dotenv(path: Path) -> dict[str, str]:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
+            v = v.strip()
+            if v[:1] not in ('"', "'"):
+                v = "" if v.startswith("#") else re.sub(r"\s+#.*$", "", v)                  # trailing "  # comment" is not part of the value
             out[k.strip()] = v.strip().strip('"').strip("'")
     return out
 
@@ -51,6 +55,8 @@ class Settings:
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
+        if env_file is None and os.environ.get("HIMDAL_ENV_FILE", "").strip():   # umbrella repo: one shared .env
+            env_file = Path(os.environ["HIMDAL_ENV_FILE"])
         file_env = _load_dotenv(env_file or ROOT / ".env")
         e = {**os.environ, **file_env}                         # .env wins
         d = cls()

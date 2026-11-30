@@ -280,3 +280,20 @@ def test_dotenv_beats_stale_shell_variable(tmp_path, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gsk_shell_only")
     s2 = Settings.load(tmp_path / "missing.env")
     assert s2.groq_api_key == "gsk_shell_only" and s2.key_source == "environment"
+
+
+def test_dotenv_inline_comments_are_not_values(tmp_path):
+    from app.config import Settings
+    f = tmp_path / ".env"
+    f.write_text("GROQ_API_KEY=   # paste your key here\nGROQ_MODEL=openai/gpt-oss-120b   # note\nGROQ_REASONING_EFFORT=low\n", encoding="utf-8")
+    s = Settings.load(f)
+    assert s.groq_api_key == ""
+    assert s.groq_model == "openai/gpt-oss-120b"
+
+
+def test_env_file_override_via_environment(tmp_path, monkeypatch):
+    from app.config import Settings
+    f = tmp_path / "shared.env"
+    f.write_text("GROQ_API_KEY=abc123\n", encoding="utf-8")
+    monkeypatch.setenv("HIMDAL_ENV_FILE", str(f))
+    assert Settings.load().groq_api_key == "abc123"
