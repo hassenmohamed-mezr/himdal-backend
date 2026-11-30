@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -46,6 +47,8 @@ class FakeGroq:
         body = json.loads(request.content)
         self.requests.append((body, request.headers.get("authorization")))
         item = self.replies.pop(0)
+        if isinstance(item, httpx.Response):
+            return item
         if isinstance(item, int):
             return httpx.Response(item, json={"error": {"message": "x"}})
         return httpx.Response(200, json={"choices": [{"message": item}]})
@@ -79,37 +82,37 @@ FORM = {"age": 50, "bmi": 27.5, "has_given_birth": True, "age_at_first_birth": 2
 
 
 def test_clinical_form_uses_form_values_not_llm_args():
-    c, g, t = make([tool_call("estimate_clinical_risk", {"age": 99, "bmi": 12}), text("final")])
+    c, g, t = make([text("final")])
     r = c.post("/api/chat", data={"sessionId": "s1", "message": "", "clinical": json.dumps(FORM)}).json()
     sent = json.loads(t.calls[0][1])
-    assert sent["age"] == 50 and sent["bmi"] == 27.5                       # the LLM's 99/12 never reaches the tool
+    assert sent["age"] == 50 and sent["bmi"] == 27.5                       # form values reach the tool directly
     assert r["text"] == "final" and r["results"][0]["tool"] == "clinical_risk"
     d = r["results"][0]["data"]
     assert d["risk_1y"] == 0.64 and set(d["models"]) == {"logistic_regression", "gradient_boosting", "mlp", "random_forest"} and d["inputs"]["age"] == 50
-    assert g.requests[0][0]["tool_choice"] == "required"                   # a form is attached: the first step must be a tool call
-    assert g.requests[1][0]["tool_choice"] == "auto"
+    assert g.requests[0][0]["tool_choice"] == "none"                       # attachment tools run before the explanation call
+    assert len(g.requests) == 1
     assert g.requests[0][1] == "Bearer gsk_test"
 
 
 def test_llm_sees_percent_values_and_unknown_fields_only():
-    c, g, t = make([tool_call("estimate_clinical_risk", {}), text("ok")])
+    c, g, t = make([text("ok")])
     c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 60})})
-    tool_msg = [m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]
+    tool_msg = [m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]
     p = json.loads(tool_msg["content"])
     assert p["weighted_average_percent"] == 0.64 and p["models_percent"]["MLP"] == 0.67
     assert p["inputs_used"] == {"age": 60} and "bmi" in p["inputs_unknown"] and "age" not in p["inputs_unknown"]
 
 
 def test_mammogram_image_never_reaches_the_llm_but_reaches_the_ui():
-    c, g, t = make([tool_call("analyze_mammogram", {"decision": "high_sensitivity"}), text("done")])
+    c, g, t = make([text("done")])
     files = {"image": ("scan.dcm", b"DICMBYTES", "application/octet-stream")}
     r = c.post("/api/chat", data={"message": ""}, files=files).json()
-    assert b"DICMBYTES" in t.calls[0][1] and b"high_sensitivity" in t.calls[0][1]
+    assert b"DICMBYTES" in t.calls[0][1]
     wire = json.dumps(g.requests)
     assert "QUJD" not in wire and "base64" not in wire and "DICMBYTES" not in wire
     d = r["results"][0]["data"]
     assert r["results"][0]["tool"] == "mammography" and d["probability"] == 0.0312 and d["preview"].startswith("data:image/jpeg")
-    p = json.loads([m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]["content"])
+    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
     assert p["score_vs_threshold"] == "above" and p["validation"]["at_this_threshold_on_held_out_test"]["sensitivity_percent"] == 69.1
 
 
@@ -132,10 +135,10 @@ def test_text_described_patient_missing_age_returns_error_to_llm():
 
 
 def test_tool_service_error_is_reported_not_hidden():
-    c, g, t = make([tool_call("estimate_clinical_risk", {}), text("failed because age")], risk_status=422)
+    c, g, t = make([text("failed because age")], risk_status=422)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 20})}).json()
     assert r["results"] == []
-    p = json.loads([m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]["content"])
+    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
     assert p["status"] == "error" and "35 and 84" in p["error"]
 
 
@@ -147,15 +150,18 @@ def test_image_tool_without_image_is_an_error_to_the_llm():
     assert p["missing"] == ["image"]
 
 
-def test_both_attachments_run_both_once_even_if_the_llm_repeats():
-    c, g, t = make([
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "a", "type": "function", "function": {"name": "estimate_clinical_risk", "arguments": "{}"}},
-            {"id": "b", "type": "function", "function": {"name": "analyze_mammogram", "arguments": "{}"}}]},
-        tool_call("estimate_clinical_risk", {}, "c"), text("both")])
-    r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}, files={"image": ("a.png", b"x", "image/png")}).json()
+def test_both_attachments_run_once_before_single_explanation_call(caplog):
+    c, g, t = make([text("both")])
+    with caplog.at_level(logging.INFO, logger="himdal"):
+        r = c.post("/api/chat", data={"sessionId": "both-session", "message": "", "clinical": json.dumps(FORM)},
+                   files={"image": ("a.png", b"PRIVATE_IMAGE_BYTES", "image/png")}).json()
     assert [x["tool"] for x in r["results"]] == ["clinical_risk", "mammography"]
-    assert len(t.calls) == 2                                              # the repeated call was not executed again
+    assert [path for path, _ in t.calls] == ["/api/risk/predict", "/api/mammo/analyze"]
+    assert len(g.requests) == 1 and g.requests[0][0]["tool_choice"] == "none"
+    wire = json.dumps(g.requests[0][0])
+    assert "PRIVATE_IMAGE_BYTES" not in wire and "base64" not in wire
+    assert "attachments=clinical,image" in caplog.text and "tools=estimate_clinical_risk:ok:" in caplog.text
+    assert "analyze_mammogram:ok:" in caplog.text and "outcome=ok" in caplog.text
 
 
 def test_runaway_tool_loop_is_stopped():
@@ -167,14 +173,14 @@ def test_runaway_tool_loop_is_stopped():
 
 @pytest.mark.parametrize("key,status,kind", [("", None, "no_key"), ("k", 401, "auth"), ("k", 429, "rate_limit"), ("k", 503, "unavailable")])
 def test_llm_failures_give_a_message_and_keep_tool_cards(key, status, kind):
-    replies = ([tool_call("estimate_clinical_risk", {})] + ([status] * (3 if status == 429 else 1))) if status else []
+    replies = ([status] * (3 if status == 429 else 1)) if status else []
     c, g, t = make(replies, key=key)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
     assert r["error"] == kind and r["text"]
     if status:
         assert r["results"] and r["results"][0]["tool"] == "clinical_risk"       # the computed result is not lost
     if kind == "no_key":
-        assert t.calls == []
+        assert len(t.calls) == 1 and r["results"][0]["tool"] == "clinical_risk"
 
 
 def test_failed_turn_does_not_pollute_history():
@@ -226,7 +232,7 @@ def test_request_validation():
 
 
 def test_mock_tools_mode_and_health():
-    c, g, t = make([tool_call("analyze_mammogram", {}), text("ok")], mock_tools=True)
+    c, g, t = make([text("ok")], mock_tools=True)
     r = c.post("/api/chat", data={"message": ""}, files={"image": ("a.png", b"x", "image/png")}).json()
     assert r["results"][0]["data"]["probability"] == 0.0312 and t.calls == []
     h = c.get("/api/health").json()
@@ -269,6 +275,40 @@ def test_rate_limit_gives_up_after_two_retries(monkeypatch):
     c, g, t = make([429, 429, 429])
     r = c.post("/api/chat", data={"message": "hello"}).json()
     assert r["error"] == "rate_limit" and len(g.requests) == 3
+
+
+def test_attachment_card_survives_repeated_groq_rate_limits():
+    c, g, t = make([429, 429, 429])
+    r = c.post("/api/chat", data={"message": ""}, files={"image": ("scan.png", b"pixels", "image/png")}).json()
+    assert r["results"][0]["tool"] == "mammography" and r["error"] == "rate_limit"
+    assert len(g.requests) == 3 and [path for path, _ in t.calls] == ["/api/mammo/analyze"]
+
+
+def test_attachment_card_survives_tool_use_failed_retry():
+    failed = httpx.Response(400, json={"error": {"code": "tool_use_failed", "type": "invalid_request_error"}})
+    c, g, t = make([failed, text("clinical explanation")])
+    r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
+    assert r["results"][0]["tool"] == "clinical_risk" and "error" not in r
+    assert len(g.requests) == 2 and len(t.calls) == 1
+    assert all(body["tool_choice"] == "none" for body, _ in g.requests)
+
+
+def test_empty_or_truncated_attachment_explanation_keeps_card():
+    truncated = httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": "partial"}}]})
+    c, g, t = make([truncated])
+    r = c.post("/api/chat", data={"message": ""}, files={"image": ("scan.png", b"pixels", "image/png")}).json()
+    assert r["results"][0]["tool"] == "mammography" and r["error"] == "tool_use_failed"
+    assert len(t.calls) == 1
+
+
+def test_groq_warning_includes_status_without_api_key(caplog):
+    api_key = "gsk_private_test_key"
+    c, g, t = make([401], key=api_key)
+    with caplog.at_level(logging.WARNING, logger="himdal"):
+        r = c.post("/api/chat", data={"message": "hello"}).json()
+    assert r["error"] == "auth"
+    assert "status=401" in caplog.text and "attempt=1" in caplog.text
+    assert api_key not in caplog.text
 
 
 def test_dotenv_beats_stale_shell_variable(tmp_path, monkeypatch):

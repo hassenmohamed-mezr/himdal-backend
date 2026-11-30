@@ -7,6 +7,7 @@ GET  /api/health
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,6 +26,8 @@ ALLOWED_IMAGE = {".dcm", ".dicom", ".png", ".jpg", ".jpeg"}
 
 
 def create_app(settings: Settings | None = None, groq_http: httpx.Client | None = None, tools_http: httpx.Client | None = None) -> FastAPI:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("himdal").setLevel(logging.INFO)
     s = settings or get_settings()
 
     @asynccontextmanager
