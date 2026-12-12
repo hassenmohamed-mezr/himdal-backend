@@ -52,15 +52,19 @@ def main() -> int:
     bad = 0
     for title, data, image in SCENARIOS:
         r = c.post("/api/chat", data=data, files={"image": image} if image else None).json()
-        checked = r["text"]
-        for en, ar in LABELS.values():                     # naming a missing risk factor (e.g. a previous biopsy) is fine
+        missing_line = re.compile(r"(?im)^.*(not recorded|missing|غير مسجل|لم يُ?سجَّ?ل).*$")
+        checked = missing_line.sub("", r["text"])          # naming a missing risk factor (e.g. a previous biopsy) is fine
+        for en, ar in LABELS.values():
             checked = checked.replace(en, "").replace(ar, "")
         hits = sorted({m.group(0) for m in re.finditer(FORBIDDEN, checked)})
         bad += bool(hits)
         print(f"\n=== {title}  [status: {r['status']['level']}]" + (f"  error={r['error']}" if r.get("error") else ""))
         print(r["text"])
-        print(f"--> words: {len(r['text'].split())}" + (f"   FORBIDDEN: {hits}" if hits else "   ok"))
-    print(f"\n{bad} of {len(SCENARIOS)} answers used a forbidden word.")
+        latin_in_ar = r.get("language") == "ar" and len(re.findall(r"[A-Za-z]{4,}", r["text"].replace("BI-RADS", ""))) > 2
+        bad += latin_in_ar and not hits
+        print(f"--> words: {len(r['text'].split())}" + (f"   FORBIDDEN: {hits}" if hits else "")
+              + ("   ENGLISH IN AN ARABIC REPLY" if latin_in_ar else "") + ("   ok" if not hits and not latin_in_ar else ""))
+    print(f"\n{bad} of {len(SCENARIOS)} answers have a problem.")
     return 1 if bad else 0
 
 

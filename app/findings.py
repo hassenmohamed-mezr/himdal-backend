@@ -44,9 +44,9 @@ def clinical(patient: dict, raw: dict, reference: float | None) -> Finding:
     llm = {
         "status": "ok",
         "result": "one-year breast-cancer risk estimated from clinical risk factors",
-        "one_year_risk_percent": round(avg * 100, 2),
+        "one_year_risk": f"{avg * 100:.2f}%",
         "age": patient.get("age"),
-        "same_age_reference_percent": None if reference is None else round(reference * 100, 2),
+        "same_age_reference": None if reference is None else f"{reference * 100:.2f}%",
         "compared_with_same_age_reference": compared,
         "recorded": {label(f): value_text(f, patient[f]) for f in PATIENT_FIELDS if f != "age" and patient.get(f) is not None},
         "not_recorded": [label(f) for f in _ASK_FOR if patient.get(f) is None],
@@ -71,8 +71,8 @@ def mammogram(raw: dict) -> Finding:
         "status": "ok",
         "result": "mammogram image analysis",
         "compared_with_alert_threshold": "above" if above else "below",
-        "score": round(float(raw["probability"]), 3),
-        "alert_threshold": round(float(raw["threshold"]), 4),
+        "score": f"{float(raw['probability']):.3f}",
+        "alert_threshold": f"{float(raw['threshold']):.4f}",
         "threshold_setting": _SETTING.get(raw.get("threshold_name"), "standard"),
         "area_marked_on_image": marked,
         "notes": notes,
@@ -123,16 +123,15 @@ def report(facts: dict, lang: str = "en") -> str:
     lines = [st["ar"] if ar else st["en"]]
     c, m = facts.get("clinical"), facts.get("mammogram")
     if c:
-        risk = f'{c["one_year_risk_percent"]:.2f}'
-        ref = c.get("same_age_reference_percent")
-        ref = None if ref is None else f"{ref:.2f}"
+        risk = c["one_year_risk"]
+        ref = c.get("same_age_reference")
         cmp_ = c.get("compared_with_same_age_reference")
         if ref is None:
-            lines.append(f"- الخطر المقدّر خلال سنة: {risk}%." if ar else f"- Estimated one-year risk: {risk}%.")
+            lines.append(f"- الخطر المقدّر خلال سنة: {risk}." if ar else f"- Estimated one-year risk: {risk}.")
         elif ar:
-            lines.append(f"- الخطر المقدّر خلال سنة: {risk}%، {'أعلى من' if cmp_ == 'above' else 'ليس أعلى من'} المرجع لنفس العمر ({ref}%).")
+            lines.append(f"- الخطر المقدّر خلال سنة: {risk}، {'أعلى من' if cmp_ == 'above' else 'ليس أعلى من'} المرجع لنفس العمر ({ref}).")
         else:
-            lines.append(f"- Estimated one-year risk: {risk}%, {'above' if cmp_ == 'above' else 'not above'} the reference for her age ({ref}%).")
+            lines.append(f"- Estimated one-year risk: {risk}, {'above' if cmp_ == 'above' else 'not above'} the reference for her age ({ref}).")
         if c.get("not_recorded"):
             missing = [label(f, lang) for f in _ASK_FOR if label(f) in c["not_recorded"]]
             lines.append(("- غير مسجل: " if ar else "- Not recorded: ") + ("، " if ar else ", ").join(missing) + ".")

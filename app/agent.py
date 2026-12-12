@@ -80,21 +80,19 @@ class Agent:
         status = findings.status(session.last_results)
 
         def messages() -> list[dict]:
-            m = [{"role": "system", "content": build_system_prompt(lang, att.note(), session.last_results, status)}]
+            # Attached data has already run: its results are in PATIENT RECORD (marked new), and failures are listed there.
+            # No tool definitions are sent for such a turn, which keeps each request small (Groq's free tier counts tokens).
+            new = [RECORD_KEY[n] for n, llm in attached if llm.get("status") == "ok"]
+            failed = {RECORD_KEY[n]: llm for n, llm in attached if llm.get("status") != "ok"}
+            m = [{"role": "system", "content": build_system_prompt(lang, att.note(), session.last_results, status, new, failed)}]
             m += session.history[-2 * self.s.history_turns:]
             m.append({"role": "user", "content": user_content})
-            if attached:
-                calls = [{"id": f"attached_{i}", "type": "function", "function": {"name": n, "arguments": "{}"}}
-                         for i, (n, _) in enumerate(attached, 1)]
-                m.append({"role": "assistant", "content": None, "tool_calls": calls})
-                m += [{"role": "tool", "tool_call_id": f"attached_{i}", "name": n, "content": json.dumps(llm, ensure_ascii=False)}
-                      for i, (n, llm) in enumerate(attached, 1)]
             return m
 
         final = ""
         try:
             if attached:
-                final = (self.groq.chat(messages(), TOOL_SPECS, "none").get("content") or "").strip()
+                final = (self.groq.chat(messages()).get("content") or "").strip()
             else:
                 final = self._tool_loop(messages(), att, session, out)
             if not final:

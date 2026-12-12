@@ -37,7 +37,7 @@ class Settings:
     groq_base_url: str = "https://api.groq.com/openai/v1"     # GROQ_BASE_URL
     groq_timeout_s: float = 60.0
     temperature: float = 0.1                                  # low: the model explains, it must not improvise
-    max_tokens: int = 1500                                    # gpt-oss spends part of this budget on reasoning tokens
+    max_tokens: int = 800                                     # gpt-oss spends part of this budget on reasoning tokens
     reasoning_effort: str = "low"                             # GROQ_REASONING_EFFORT  low|medium|high (only sent to openai/gpt-oss-* models)
     key_source: str = ""                                      # where GROQ_API_KEY came from (".env" / "environment"), for /api/health
     max_tool_rounds: int = 4

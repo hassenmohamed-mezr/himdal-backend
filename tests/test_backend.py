@@ -80,6 +80,16 @@ def main_calls(t):
     return [c for c in t.calls if not is_ref(*c)]
 
 
+def record(g, i=0):
+    """The patient record the LLM saw in request i (the JSON after 'Latest results for this patient:')."""
+    sys_msg = g.requests[i][0]["messages"][0]["content"]
+    return json.loads(sys_msg.split("- Latest results for this patient:\n")[1].splitlines()[0])
+
+
+def system(g, i=0):
+    return g.requests[i][0]["messages"][0]["content"]
+
+
 def make(replies, key="gsk_test", risk_status=200, **kw):
     g, t = FakeGroq(replies), FakeTools(risk_status)
     s = Settings(groq_api_key=key, **kw)
@@ -100,7 +110,7 @@ def test_clinical_form_uses_form_values_not_llm_args():
     assert r["text"] == "final" and r["results"][0]["tool"] == "clinical_risk"
     d = r["results"][0]["data"]
     assert d["risk_1y"] == 0.64 and set(d["models"]) == {"logistic_regression", "gradient_boosting"} and d["inputs"]["age"] == 50
-    assert g.requests[0][0]["tool_choice"] == "none"                       # attachment tools run before the explanation call
+    assert "tools" not in g.requests[0][0]                                  # attached data already ran: the LLM only writes
     assert len(g.requests) == 1
     assert g.requests[0][1] == "Bearer gsk_test"
 
@@ -108,11 +118,10 @@ def test_clinical_form_uses_form_values_not_llm_args():
 def test_llm_sees_percent_values_and_unknown_fields_only():
     c, g, t = make([text("ok")])
     c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 60})})
-    tool_msg = [m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]
-    p = json.loads(tool_msg["content"])
-    assert p["one_year_risk_percent"] == 0.64 and p["age"] == 60 and p["recorded"] == {}
+    p = record(g)["clinical"]
+    assert p["one_year_risk"] == "0.64%" and p["age"] == 60 and p["recorded"] == {}
     assert "BMI" in p["not_recorded"] and "breast density" in p["not_recorded"] and p["notes"] == []
-    assert len(t.calls) == 1 and p["same_age_reference_percent"] == 0.64   # only age given: no second call, reference = estimate
+    assert len(t.calls) == 1 and p["same_age_reference"] == "0.64%"        # only age given: no second call, reference = estimate
     assert p["compared_with_same_age_reference"] == "not above"
 
 
@@ -123,8 +132,8 @@ def test_age_reference_is_same_age_with_everything_else_unknown():
     assert t.calls[1][0] == "/api/risk/predict" and ref_call["age"] == FORM["age"]
     assert all(v is None for k, v in ref_call.items() if k != "age")
     assert r["results"][0]["data"]["age_reference"] == RISK["weighted_average"]
-    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
-    assert p["same_age_reference_percent"] == 0.64 and p["recorded"]["breast density"] == "C (heterogeneously dense)"
+    p = record(g)["clinical"]
+    assert p["same_age_reference"] == "0.64%" and p["recorded"]["breast density"] == "C (heterogeneously dense)"
 
 
 def test_age_reference_failure_does_not_break_the_result():
@@ -147,10 +156,9 @@ def test_risk_service_warnings_reach_the_llm_as_plain_notes(monkeypatch):
     monkeypatch.setitem(RISK, "model_version", "bcsc-v1")
     c, g, t = make([text("ok")])
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 60})}).json()
-    tool_msg = [m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]
-    notes = json.loads(tool_msg["content"])["notes"]
+    notes = record(g)["clinical"]["notes"]
     assert notes == ["Menopause was not recorded; at 55 or older she is counted as postmenopausal."]   # unknown codes dropped
-    assert "BCSC" not in tool_msg["content"] and "bcsc-v1" not in tool_msg["content"]
+    assert "BCSC" not in system(g) and "bcsc-v1" not in system(g)
     assert set(r["results"][0]["data"]["models"]) == {"logistic_regression", "gradient_boosting"}
 
 
@@ -163,9 +171,10 @@ def test_mammogram_image_never_reaches_the_llm_but_reaches_the_ui():
     assert "QUJD" not in wire and "base64" not in wire and "DICMBYTES" not in wire
     d = r["results"][0]["data"]
     assert r["results"][0]["tool"] == "mammography" and d["probability"] == 0.0312 and d["preview"].startswith("data:image/jpeg")
-    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
+    p = record(g)["mammogram"]
     assert p["compared_with_alert_threshold"] == "above" and p["area_marked_on_image"] is True
-    assert p["score"] == 0.031 and p["alert_threshold"] == 0.0144 and p["threshold_setting"] == "standard"
+    assert p["score"] == "0.031" and p["alert_threshold"] == "0.0144" and p["threshold_setting"] == "standard"
+    assert "New results from this message (already computed; report them): mammogram" in system(g)
     assert r["status"]["level"] == "above"
 
 
@@ -191,8 +200,7 @@ def test_tool_service_error_is_reported_not_hidden():
     c, g, t = make([text("failed because age")], risk_status=422)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 20})}).json()
     assert r["results"] == []
-    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
-    assert p["status"] == "error" and "35 and 84" in p["error"]
+    assert "The clinical operation for this message could not run:" in system(g) and "35 and 84" in system(g)
 
 
 def test_image_tool_without_image_is_an_error_to_the_llm():
@@ -210,7 +218,8 @@ def test_both_attachments_run_once_before_single_explanation_call(caplog):
                    files={"image": ("a.png", b"PRIVATE_IMAGE_BYTES", "image/png")}).json()
     assert [x["tool"] for x in r["results"]] == ["clinical_risk", "mammography"]                # fixed order, run in parallel
     assert sorted(path for path, _ in t.calls) == ["/api/mammo/analyze", "/api/risk/predict", "/api/risk/predict"]   # + age reference
-    assert len(g.requests) == 1 and g.requests[0][0]["tool_choice"] == "none"
+    assert len(g.requests) == 1 and "tools" not in g.requests[0][0]
+    assert "New results from this message (already computed; report them): clinical, mammogram" in system(g)
     wire = json.dumps(g.requests[0][0])
     assert "PRIVATE_IMAGE_BYTES" not in wire and "base64" not in wire
     assert "attachments=clinical,image" in caplog.text and "tools=estimate_clinical_risk:ok:" in caplog.text
@@ -309,7 +318,7 @@ def test_gpt_oss_gets_reasoning_effort_and_enough_tokens():
     c, g, t = make([text("hi")])
     c.post("/api/chat", data={"message": "hello"})
     body = g.requests[0][0]
-    assert body["model"] == "openai/gpt-oss-120b" and body["reasoning_effort"] == "low" and body["max_tokens"] >= 1000
+    assert body["model"] == "openai/gpt-oss-120b" and body["reasoning_effort"] == "low" and 600 <= body["max_tokens"] <= 1000
 
 
 def test_other_models_do_not_get_reasoning_effort():
@@ -347,7 +356,7 @@ def test_attachment_card_survives_tool_use_failed_retry():
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
     assert r["results"][0]["tool"] == "clinical_risk" and "error" not in r
     assert len(g.requests) == 2 and len(main_calls(t)) == 1
-    assert all(body["tool_choice"] == "none" for body, _ in g.requests)
+    assert all("tools" not in body for body, _ in g.requests)
 
 
 def test_empty_or_truncated_attachment_explanation_keeps_card():
@@ -405,11 +414,11 @@ def test_llm_never_sees_model_internals():
     c, g, t = make([text("ok")])
     c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)},
            files={"image": ("scan.png", b"pixels", "image/png")})
-    tool_payloads = " ".join(m["content"] for m in g.requests[0][0]["messages"] if m["role"] == "tool").lower()
-    record = g.requests[0][0]["messages"][0]["content"].split("# PATIENT RECORD")[1].lower()
+    tool_payloads = json.dumps(record(g)).lower()
+    rec_text = system(g).split("# PATIENT RECORD")[1].lower()
     for word in INTERNAL:
         assert word.lower() not in tool_payloads, word
-        assert word.lower() not in record, word
+        assert word.lower() not in rec_text, word
 
 
 def test_ui_data_keeps_what_the_screen_needs():
@@ -482,8 +491,7 @@ def test_service_down_is_a_plain_error():
     app = create_app(Settings(groq_api_key="k"), groq_http=httpx.Client(transport=httpx.MockTransport(g)),
                      tools_http=httpx.Client(transport=httpx.MockTransport(t)))
     TestClient(app).post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)})
-    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
-    assert p == {"status": "error", "error": "the risk estimate service is not running or not reachable"}
+    assert "could not run: the risk estimate service is not running or not reachable" in system(g)
 
 
 def test_empty_image_is_rejected():

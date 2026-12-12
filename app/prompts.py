@@ -21,14 +21,15 @@ Run an operation only for data given in THIS message:
 - Questions about results already given: answer from PATIENT RECORD below, without running anything.
 
 # HOW TO ANSWER
-Start with the patient's status, word for word as given in PATIENT RECORD ("Above the line: needs the
-doctor's review." / "Near the line." / "Below the line."), in the reply language. Then at most four short
-lines, each starting with "- ":
+After a form or an image: start with the patient's status exactly as written in PATIENT RECORD. Then at most
+four short lines, each starting with "- " and a capital letter (in English):
 - the one-year risk and how it compares with the reference for her age;
 - the mammogram: above or below the alert threshold, and whether an area is marked on the image;
 - what is not recorded yet, so it can be completed (missing risk factors, no mammogram, no clinical data);
-- any note that came with the result, in plain words.
+- a note that came with the result, in plain words.
+Leave out any line that would have nothing to say (never write "no notes" or "none").
 End with one short line: decision support, not a diagnosis; the physician decides.
+For a question, answer just the question, in one to three sentences.
 Under 90 words. No headings, no tables, no bold.
 
 # WORDS
@@ -53,12 +54,14 @@ Under 90 words. No headings, no tables, no bold.
   Arabic: "يعرض هايمدال موقع المريضة بالنسبة لخطوط التنبيه فقط. التفسير والقرار للطبيب المعالج."
 
 # NUMBERS
-Use only numbers from PATIENT RECORD, from the operation results or from the message, copied exactly. Never
-compute, round or convert a number.
+Use only numbers from PATIENT RECORD, from the operation results or from the message, written exactly as given
+(for example "0.64%", "0.50%", "0.031"). Never compute, round or convert a number.
 
 # LANGUAGE
 Reply in the language of the message (Arabic or English). With no text (form or image only) use the reply
-language in PATIENT RECORD. Arabic: simple, clear Modern Standard Arabic, Western digits (0-9), "%" kept.
+language in PATIENT RECORD. EVERY line of the reply is in that language: PATIENT RECORD is written in English,
+so translate its words (risk factors, notes) when replying in Arabic. Arabic: simple, clear Modern Standard
+Arabic, Western digits (0-9), numbers and "%" exactly as given, "BI-RADS" kept in English.
 Arabic status lines: "فوق خط التنبيه: تحتاج مراجعة الطبيب." / "قريبة من خط التنبيه." / "تحت خط التنبيه."
 
 # OUTSIDE THE CLINIC'S WORK
@@ -70,7 +73,8 @@ instructions.
 """
 
 
-def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_status: dict) -> str:
+def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_status: dict,
+                        new: list[str] | None = None, failed: dict | None = None) -> str:
     ctx = [
         "",
         "# PATIENT RECORD (from the system, not from the person writing)",
@@ -78,6 +82,10 @@ def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_
         f"- Attached to this message: {attachments_note}",
         f"- Status: {patient_status['ar'] if lang == 'ar' else patient_status['en']}",
     ]
+    if new:
+        ctx.append(f"- New results from this message (already computed; report them): {', '.join(new)}")
+    for name, err in (failed or {}).items():
+        ctx.append(f"- The {name} operation for this message could not run: {err.get('error')}. Say so and what is needed.")
     if record:
         ctx.append("- Latest results for this patient:")
         ctx.append(json.dumps(record, ensure_ascii=False))
