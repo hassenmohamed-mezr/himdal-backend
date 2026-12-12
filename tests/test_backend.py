@@ -687,3 +687,11 @@ def test_prompt_keeps_to_one_patient_and_does_not_ask_for_another_age():
     for must in ("ONE patient", "her own record must be opened", "cannot be calculated for her",
                  "never ask for a different age", "Never output JSON", "what you can do for this patient"):
         assert must in SYSTEM_PROMPT, must
+
+
+
+def test_out_of_range_age_is_declined_not_re_asked():
+    c, g, t = make([tool_call("estimate_clinical_risk", {"age": 30}), text("It cannot be calculated for her.")])
+    c.post("/api/chat", data={"message": "New patient, 30 years old. Estimate her risk."})
+    p = json.loads([m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]["content"])
+    assert t.calls == [] and "cannot be calculated for a 30-year-old" in p["error"] and "do not ask for another age" in p["error"]
