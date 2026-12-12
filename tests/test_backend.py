@@ -686,7 +686,8 @@ def test_raw_record_is_never_shown(raw):
 
 
 def test_prompt_keeps_to_one_patient_and_does_not_ask_for_another_age():
-    for must in ("ONE patient", "her own record must be opened", "cannot be calculated for her",
+    for must in ("ONE patient", "her own record must be opened", "cannot be calculated for her", "Add the new patient",
+                 "is never \"missing\"",
                  "never ask for a different age", "Never output JSON", "what you can do for this patient"):
         assert must in SYSTEM_PROMPT, must
 
