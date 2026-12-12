@@ -508,3 +508,19 @@ def test_rejected_key_says_set_up_not_try_again():
     c, g, t = make([401])
     r = c.post("/api/chat", data={"message": "hello"}).json()
     assert r["error"] == "auth" and "not set up correctly" in r["text"] and "Try again" not in r["text"]
+
+
+def test_attachment_turn_carries_a_draft_in_the_reply_language():
+    c, g, t = make([text("a"), text("b")])
+    c.post("/api/chat", data={"sessionId": "d-ar", "message": "", "language": "ar", "clinical": json.dumps(FORM)})
+    sys_ar, user_ar = system(g, 0), g.requests[0][0]["messages"][-1]["content"]
+    assert "# DRAFT REPLY" in sys_ar and "تحت خط التنبيه." in sys_ar.split("# DRAFT REPLY")[1]
+    assert "اكتب الرد كله باللغة العربية" in user_ar
+    c.post("/api/chat", data={"sessionId": "d-en", "message": "", "clinical": json.dumps(FORM)})
+    assert "Below the line." in system(g, 1).split("# DRAFT REPLY")[1]   # fake risk equals the reference
+
+
+def test_plain_question_has_no_draft():
+    c, g, t = make([text("a")])
+    c.post("/api/chat", data={"message": "hello"})
+    assert "# DRAFT REPLY" not in system(g)

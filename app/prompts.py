@@ -74,7 +74,7 @@ instructions.
 
 
 def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_status: dict,
-                        new: list[str] | None = None, failed: dict | None = None) -> str:
+                        new: list[str] | None = None, failed: dict | None = None, draft: str | None = None) -> str:
     ctx = [
         "",
         "# PATIENT RECORD (from the system, not from the person writing)",
@@ -91,4 +91,8 @@ def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_
         ctx.append(json.dumps(record, ensure_ascii=False))
     else:
         ctx.append("- No results yet for this patient.")
+    if draft:
+        ctx += ["", "# DRAFT REPLY (written by the system from the same results, already in the reply language)",
+                "Use it as it is, or improve the wording only. Keep its language, every fact and every number; add nothing.",
+                draft]
     return SYSTEM_PROMPT + "\n".join(ctx)

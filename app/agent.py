@@ -73,7 +73,11 @@ class Agent:
         lang = detect_lang(text, default=language if language in ("ar", "en") else session.lang)
         session.lang = lang
         user_text = text.strip()
-        user_content = ((user_text + "\n") if user_text else "") + f"[Attached: {att.note()}]" if att.any else (user_text or "(empty message)")
+        if att.any:                         # written in the reply language: the LLM follows the language it reads last
+            tag = f"[مرفق: {att.note()}. اكتب الرد كله باللغة العربية.]" if lang == "ar" else f"[Attached: {att.note()}]"
+            user_content = ((user_text + "\n") if user_text else "") + tag
+        else:
+            user_content = user_text or "(empty message)"
         out = AgentResult(text="")
 
         attached = self._run_attached(att, session, out) if att.any else []
@@ -84,7 +88,8 @@ class Agent:
             # No tool definitions are sent for such a turn, which keeps each request small (Groq's free tier counts tokens).
             new = [RECORD_KEY[n] for n, llm in attached if llm.get("status") == "ok"]
             failed = {RECORD_KEY[n]: llm for n, llm in attached if llm.get("status") != "ok"}
-            m = [{"role": "system", "content": build_system_prompt(lang, att.note(), session.last_results, status, new, failed)}]
+            draft = findings.report(session.last_results, lang) if new else None     # same facts, already in the reply language
+            m = [{"role": "system", "content": build_system_prompt(lang, att.note(), session.last_results, status, new, failed, draft)}]
             m += session.history[-2 * self.s.history_turns:]
             m.append({"role": "user", "content": user_content})
             return m
