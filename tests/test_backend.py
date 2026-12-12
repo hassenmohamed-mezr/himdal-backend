@@ -17,7 +17,7 @@ from app import findings
 
 @pytest.fixture(autouse=True)
 def _keys_in_tmp(monkeypatch, tmp_path):
-    monkeypatch.setattr(Settings, "keys_path", lambda self: tmp_path / "groq_keys.json")
+    monkeypatch.setattr(Settings, "keys_path", lambda self: tmp_path / "groq_keys.json")   # patients.json goes there too
 
 
 @pytest.fixture(autouse=True)
@@ -652,3 +652,22 @@ def test_arabic_question_after_english_turns_is_marked_arabic():
     c.post("/api/chat", data={"sessionId": "mix", "message": "هل هي محتاجة خزعة؟"})
     last = g.requests[1][0]["messages"][-1]["content"]
     assert last.endswith("[الرد باللغة العربية فقط]") and "Reply language: Arabic" in system(g, 1)
+
+
+
+def test_a_restart_does_not_forget_the_patient(tmp_path):
+    c, g, t = make([text("a")])
+    c.post("/api/chat", data={"sessionId": "keep", "message": "", "clinical": json.dumps(FORM)},
+           files={"image": ("s.png", b"x", "image/png")})
+    assert (tmp_path / "patients.json").exists()
+    c2, g2, t2 = make([text("b")])                                   # a new app = a restarted backend
+    r = c2.post("/api/chat", data={"sessionId": "keep", "message": "what is missing?"}).json()
+    assert r["status"]["level"] == "above" and "Status: Above the line" in system(g2)
+    assert record(g2)["clinical"]["one_year_risk"] == "0.64%" and record(g2)["mammogram"]["score"] == "0.031"
+
+
+def test_english_fixed_reply_to_an_arabic_question_is_given_in_arabic():
+    from app.agent import OPINION
+    c, g, t = make([text(OPINION[0])])
+    r = c.post("/api/chat", data={"message": "هل هي محتاجة خزعة؟"}).json()
+    assert r["text"] == OPINION[1]

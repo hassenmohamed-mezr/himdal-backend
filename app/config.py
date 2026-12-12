@@ -60,6 +60,9 @@ class Settings:
     def keys_path(self) -> Path:
         return Path(self.keys_file) if self.keys_file else ROOT / "data" / "groq_keys.json"
 
+    def patients_path(self) -> Path:
+        return self.keys_path().parent / "patients.json"
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
         if env_file is None and os.environ.get("HIMDAL_ENV_FILE", "").strip():   # umbrella repo: one shared .env

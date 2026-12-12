@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
     pool = KeyPool(s.keys_path(), s.groq_api_key)
     groq = GroqClient(s, groq_http, pool)
     agent = Agent(s, groq, toolbox)
-    sessions = SessionStore()
+    sessions = SessionStore(path=s.patients_path())
     app.state.settings, app.state.agent, app.state.sessions, app.state.keys = s, agent, sessions, pool
 
     @app.get("/api/health")
@@ -120,6 +120,8 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
         session = sessions.get(sessionId)
         with session.lock:                                     # one turn at a time per patient
             res = agent.run(session, message, att, language)
+        if res.results:
+            sessions.save()                                    # a restart must not forget this patient's results
         body = {"sessionId": session.id, "text": res.text, "results": res.results, "status": res.status, "language": session.lang}
         if res.error:
             body["error"] = res.error

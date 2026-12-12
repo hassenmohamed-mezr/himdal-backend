@@ -28,6 +28,11 @@ NOT_SET_UP = ("Himdal's written assistant has no working Groq key. Add one from 
               "لا يوجد مفتاح Groq صالح للمساعد الكتابي. أضف مفتاحاً من الإعدادات. نتائج النماذج والصور تعمل كالمعتاد.")
 
 
+OPINION = ("Himdal shows where the patient stands against its alert lines. The interpretation and the decision belong to "
+           "the treating physician.",
+           "يعرض هايمدال موقع المريضة بالنسبة لخطوط التنبيه فقط. التفسير والقرار للطبيب المعالج.")
+
+
 @dataclass
 class AgentResult:
     text: str
@@ -109,6 +114,8 @@ class Agent:
             failed = [llm["error"] for _, llm in attached if llm.get("status") == "error"]
             final = self._without_llm(e.kind, lang, session, bool(out.results), failed)
 
+        if lang == "ar" and final.strip().rstrip(".") == OPINION[0].rstrip("."):
+            final = OPINION[1]                                   # the fixed reply, in the language that was asked in
         out.status = findings.status(session.last_results)
         out.text = final
         if out.error is None:                                   # the conversation memory keeps successful turns only
