@@ -39,6 +39,11 @@ def _looks_like_data(text: str) -> bool:
     return t.startswith(("{", "[")) or bool(re.search(r'"(status|one_year_risk|compared_with_[a-z_]+|same_age_reference)"\s*:', text))
 
 
+NEW_PATIENT = ("This conversation is for the patient whose record is open. Add the new patient with Add patient, then enter "
+               "her details there.",
+               "هذه المحادثة خاصة بالمريضة المفتوح ملفها. أضف المريضة الجديدة من زر إضافة مريضة ثم أدخل بياناتها هناك.")
+
+
 @dataclass
 class AgentResult:
     text: str
@@ -55,7 +60,7 @@ class Agent:
     # ------------------------------------------------------------------ running operations
     def _run(self, name: str, args: dict, att: Attachments, session: Session, out: AgentResult) -> dict:
         started = time.perf_counter()
-        f = self.tools.run(name, args, att)
+        f = self.tools.run(name, args, att, session.last_results)
         out.trace.append({"tool": name, "status": f.llm.get("status"), "duration_ms": round((time.perf_counter() - started) * 1000)})
         if f.ui is not None:
             out.results.append(f.ui)
@@ -122,8 +127,11 @@ class Agent:
 
         if _looks_like_data(final):                              # the record must never be shown raw (prompt rule, enforced here)
             final = findings.report(session.last_results, lang) if session.last_results else (UNAVAILABLE[1] if lang == "ar" else UNAVAILABLE[0])
-        if lang == "ar" and final.strip().rstrip(".") == OPINION[0].rstrip("."):
-            final = OPINION[1]                                   # the fixed reply, in the language that was asked in
+        for en, ar in (OPINION, NEW_PATIENT):                      # a fixed reply, only in the language that was asked in
+            if en.rstrip(".") in final and (lang == "ar" or ar.rstrip(".") in final):
+                final = ar if lang == "ar" else en
+            elif ar.rstrip(".") in final and lang == "en":
+                final = en
         out.status = findings.status(session.last_results)
         out.text = final
         if out.error is None:                                   # the conversation memory keeps successful turns only

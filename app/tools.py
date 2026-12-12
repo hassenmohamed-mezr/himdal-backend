@@ -93,23 +93,31 @@ class Toolbox:
         self.risk = RiskService(settings, self.http)
         self.mammo = MammoService(settings, self.http)
 
-    def run(self, name: str, args: dict, att: Attachments) -> Finding:
+    def run(self, name: str, args: dict, att: Attachments, record: dict | None = None) -> Finding:
+        """record: this patient's saved results, used to stop typed details from overwriting her clinical data."""
         try:
             if name == CLINICAL:
-                return self._clinical(args, att)
+                return self._clinical(args, att, (record or {}).get("clinical"))
             if name == MAMMOGRAM:
                 return self._mammogram(args, att)
             return findings.error(f"unknown operation {name!r}")
         except ServiceError as e:
             return findings.error(e.message)
 
-    def _clinical(self, args: dict, att: Attachments) -> Finding:
+    def _clinical(self, args: dict, att: Attachments, saved: dict | None = None) -> Finding:
         source = att.clinical if att.clinical is not None else {k: v for k, v in (args or {}).items() if v is not None}
         try:
             patient = Patient.model_validate(source).model_dump()
         except ValidationError as e:
             first = e.errors()[0]
             return findings.error(f"invalid value for {'.'.join(map(str, first['loc']))}: {first['msg']}")
+        if att.clinical is None and saved and patient["age"] is not None and patient["age"] != saved.get("age"):
+            # details typed in the chat that do not match the open patient: almost always another woman. Her record
+            # only changes through the clinical form.
+            return findings.error(
+                f"these details (age {patient['age']}) do not match the open patient's record (age {saved.get('age')}), "
+                "so they were not applied. To update her record use Enter clinical data; for another woman, Add patient",
+                instruction="Say exactly this in the reply language; do not estimate anything.")
         if patient["age"] is None:
             return findings.error("the age is required (35-84) and was not given", missing=["age"])
         if not 35 <= patient["age"] <= 84:                   # say it plainly: asking for "another age" would invite a false one

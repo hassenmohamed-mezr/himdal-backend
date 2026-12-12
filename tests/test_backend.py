@@ -698,3 +698,28 @@ def test_out_of_range_age_is_declined_not_re_asked():
     c.post("/api/chat", data={"message": "New patient, 30 years old. Estimate her risk."})
     p = json.loads([m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]["content"])
     assert t.calls == [] and "cannot be calculated for a 30-year-old" in p["error"] and "do not ask for another age" in p["instruction"]
+
+
+
+def test_typed_details_of_another_woman_never_overwrite_the_record():
+    c, g, t = make([text("a"), tool_call("estimate_clinical_risk", {"age": 82, "breast_density": "extremely dense"}), text("not applied")])
+    c.post("/api/chat", data={"sessionId": "mona", "message": "", "clinical": json.dumps(FORM)})           # age 50 from the form
+    r = c.post("/api/chat", data={"sessionId": "mona", "message": "New patient, 82, density D, estimate"}).json()
+    assert r["results"] == [] and len(main_calls(t)) == 1                        # the risk service was not called again
+    p = json.loads([m for m in g.requests[2][0]["messages"] if m["role"] == "tool"][0]["content"])
+    assert "do not match the open patient's record (age 50)" in p["error"]
+    assert record(g, 2)["clinical"]["age"] == 50                                 # her record is unchanged
+
+
+def test_typed_details_with_the_same_age_may_update():
+    c, g, t = make([text("a"), tool_call("estimate_clinical_risk", {"age": 50, "breast_density": "extremely dense"}), text("ok")])
+    c.post("/api/chat", data={"sessionId": "same", "message": "", "clinical": json.dumps(FORM)})
+    r = c.post("/api/chat", data={"sessionId": "same", "message": "Her density is actually D"}).json()
+    assert [x["tool"] for x in r["results"]] == ["clinical_risk"]
+
+
+def test_fixed_replies_in_one_language_only():
+    from app.agent import NEW_PATIENT
+    c, g, t = make([text(NEW_PATIENT[0] + " " + NEW_PATIENT[1]), text(NEW_PATIENT[0] + " " + NEW_PATIENT[1])])
+    assert c.post("/api/chat", data={"message": "New patient: 30 years old"}).json()["text"] == NEW_PATIENT[0]
+    assert c.post("/api/chat", data={"message": "فيه مريضة جديدة"}).json()["text"] == NEW_PATIENT[1]
