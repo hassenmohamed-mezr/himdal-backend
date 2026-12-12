@@ -23,8 +23,9 @@ PATIENT_FIELDS = (
     "age", "bmi", "has_given_birth", "age_at_first_birth", "is_postmenopausal", "menopause_type", "currently_on_hrt",
     "first_degree_relatives_with_breast_cancer", "breast_density", "prior_breast_procedure", "last_mammogram_result",
 )
-MODEL_LABELS = {"logistic_regression": "Logistic Regression", "gradient_boosting": "Gradient Boosting",
-                "mlp": "MLP", "random_forest": "Random Forest"}
+# Models whose probabilities are shown and explained. The risk service still returns "mlp" and
+# "random_forest", but they carry weight 0 in its weighted_average and are not reported.
+MODEL_LABELS = {"logistic_regression": "Logistic Regression", "gradient_boosting": "Gradient Boosting"}
 
 
 class Patient(BaseModel):
@@ -53,7 +54,7 @@ TOOL_SPECS: list[dict] = [
         "name": "estimate_clinical_risk",
         "description": (
             "HIMDAL clinical risk operation. Estimates a patient's ONE-YEAR breast-cancer risk (as a percentage) from clinical "
-            "risk factors, using an ensemble of 4 models (Logistic Regression, Gradient Boosting, MLP, Random Forest) trained on "
+            "risk factors: the weighted average of 2 models (Logistic Regression and Gradient Boosting) trained on "
             "the BCSC risk dataset. It does NOT use any image.\n"
             "CALL IT WHEN: (a) a clinical form was submitted with this message (see SESSION CONTEXT) - then call it with EMPTY "
             "arguments {} because the system fills every field from the form; or (b) the doctor wrote the patient's clinical "
@@ -170,13 +171,16 @@ class Toolbox:
         used = {k: v for k, v in patient.items() if v is not None}
         llm = {
             "status": "ok",
-            "operation": "one-year breast-cancer risk estimate (BCSC-based ensemble of 4 models, simple average)",
+            "operation": "one-year breast-cancer risk estimate (BCSC-based, average of Logistic Regression and Gradient Boosting)",
             "weighted_average_percent": _pct(avg),
             "models_percent": {MODEL_LABELS[k]: _pct(v) for k, v in models.items()},
             "inputs_used": used,
             "inputs_unknown": [k for k in PATIENT_FIELDS if patient[k] is None],
             "limits": "Estimate from clinical risk factors only. Not a diagnosis. Does not use the mammogram.",
         }
+        notes = [w.get("message", "") for w in raw.get("warnings") or [] if isinstance(w, dict)]
+        if notes:                                       # how the service interpreted the inputs (additive, optional)
+            llm["input_notes"] = notes
         ui = {"tool": "clinical_risk", "status": "completed",
               "data": {"risk_1y": _pct(avg, 4), "weighted_average": avg, "models": models, "inputs": patient}}
         return Outcome(llm, ui)

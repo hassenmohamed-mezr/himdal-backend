@@ -88,7 +88,7 @@ def test_clinical_form_uses_form_values_not_llm_args():
     assert sent["age"] == 50 and sent["bmi"] == 27.5                       # form values reach the tool directly
     assert r["text"] == "final" and r["results"][0]["tool"] == "clinical_risk"
     d = r["results"][0]["data"]
-    assert d["risk_1y"] == 0.64 and set(d["models"]) == {"logistic_regression", "gradient_boosting", "mlp", "random_forest"} and d["inputs"]["age"] == 50
+    assert d["risk_1y"] == 0.64 and set(d["models"]) == {"logistic_regression", "gradient_boosting"} and d["inputs"]["age"] == 50
     assert g.requests[0][0]["tool_choice"] == "none"                       # attachment tools run before the explanation call
     assert len(g.requests) == 1
     assert g.requests[0][1] == "Bearer gsk_test"
@@ -99,8 +99,19 @@ def test_llm_sees_percent_values_and_unknown_fields_only():
     c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 60})})
     tool_msg = [m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]
     p = json.loads(tool_msg["content"])
-    assert p["weighted_average_percent"] == 0.64 and p["models_percent"]["MLP"] == 0.67
+    assert p["weighted_average_percent"] == 0.64 and p["models_percent"] == {"Logistic Regression": 0.65, "Gradient Boosting": 0.73}
     assert p["inputs_used"] == {"age": 60} and "bmi" in p["inputs_unknown"] and "age" not in p["inputs_unknown"]
+    assert "input_notes" not in p                                          # older risk service: no warnings key, nothing added
+
+
+def test_risk_service_warnings_reach_the_llm_as_input_notes(monkeypatch):
+    monkeypatch.setitem(RISK, "warnings", [{"code": "menopause_inferred_from_age", "message": "inferred from age"}])
+    monkeypatch.setitem(RISK, "model_version", "bcsc-v1")
+    c, g, t = make([text("ok")])
+    r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 60})}).json()
+    tool_msg = [m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]
+    assert json.loads(tool_msg["content"])["input_notes"] == ["inferred from age"]
+    assert set(r["results"][0]["data"]["models"]) == {"logistic_regression", "gradient_boosting"}
 
 
 def test_mammogram_image_never_reaches_the_llm_but_reaches_the_ui():
