@@ -41,6 +41,10 @@ SCENARIOS = [
 
 def main() -> int:
     s = Settings.load()
+    shell_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if shell_key:                                   # for this check, a key set in the shell wins over .env
+        s = Settings(**{**s.__dict__, "groq_api_key": shell_key, "key_source": "environment"})
+    print(f"Using the GROQ_API_KEY from {s.key_source or 'nowhere'}.")
     if not s.groq_api_key:
         print("GROQ_API_KEY is not set (.env).")
         return 2

@@ -24,8 +24,8 @@ logger = logging.getLogger("himdal")
 # the response's "error" field and in the log.
 UNAVAILABLE = ("Himdal's written assistant is unavailable right now. Try again in a moment.",
                "المساعد الكتابي في هايمدال غير متاح حالياً. حاول مرة أخرى بعد قليل.")
-NOT_SET_UP = ("Himdal's written assistant is not set up on this computer. Results of forms and images still work.",
-              "المساعد الكتابي في هايمدال غير مُعدّ على هذا الجهاز. نتائج النماذج والصور تعمل كالمعتاد.")
+NOT_SET_UP = ("Himdal's written assistant is not set up correctly on this computer. Results of forms and images still work.",
+              "المساعد الكتابي في هايمدال غير مُعدّ بشكل صحيح على هذا الجهاز. نتائج النماذج والصور تعمل كالمعتاد.")
 
 
 @dataclass
@@ -150,5 +150,5 @@ class Agent:
             parts.append(("تعذّر إكمال العملية: " if lang == "ar" else "Could not complete: ") + err)
         if parts:
             return "\n".join(parts)
-        en, ar = NOT_SET_UP if kind == "no_key" else UNAVAILABLE
+        en, ar = NOT_SET_UP if kind in ("no_key", "auth") else UNAVAILABLE      # a rejected key will not fix itself
         return ar if lang == "ar" else en

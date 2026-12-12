@@ -494,3 +494,9 @@ def test_empty_image_is_rejected():
 def test_cors_is_closed_by_default(tmp_path):
     s = Settings.load(tmp_path / "none.env")
     assert "*" not in s.cors_origins and "http://localhost:8080" in s.cors_origins
+
+
+def test_rejected_key_says_set_up_not_try_again():
+    c, g, t = make([401])
+    r = c.post("/api/chat", data={"message": "hello"}).json()
+    assert r["error"] == "auth" and "not set up correctly" in r["text"] and "Try again" not in r["text"]
