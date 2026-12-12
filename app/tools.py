@@ -114,7 +114,7 @@ class Toolbox:
             return findings.error("the age is required (35-84) and was not given", missing=["age"])
         if not 35 <= patient["age"] <= 84:                   # say it plainly: asking for "another age" would invite a false one
             return findings.error(f"the risk estimate covers ages 35 to 84 only, so it cannot be calculated for a "
-                                  f"{patient['age']}-year-old. This is not a missing value: do not ask for another age.")
+                                  f"{patient['age']}-year-old", instruction="Not a missing value: do not ask for another age.")
         raw = self.risk.predict(patient)
         reference = self.risk.age_reference(patient, float(raw["weighted_average"]))
         return findings.clinical(patient, raw, reference)

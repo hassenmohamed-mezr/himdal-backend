@@ -91,7 +91,8 @@ def build_system_prompt(lang: str, attachments_note: str, record: dict, patient_
     if new:
         ctx.append(f"- New results from this message (already computed; report them): {', '.join(new)}")
     for name, err in (failed or {}).items():
-        ctx.append(f"- The {name} operation for this message could not run: {err.get('error')}. Say so and what is needed.")
+        ctx.append(f"- The {name} operation for this message could not run: {err.get('error')}. "
+                   + (err.get("instruction") or "Say so and what is needed."))
     if record:
         ctx.append("- Latest results for this patient:")
         ctx.append(json.dumps(record, ensure_ascii=False))

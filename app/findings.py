@@ -84,10 +84,13 @@ def mammogram(raw: dict) -> Finding:
     return Finding(llm, {"tool": "mammography", "status": "completed", "data": data})
 
 
-def error(message: str, missing: list[str] | None = None) -> Finding:
+def error(message: str, missing: list[str] | None = None, instruction: str = "") -> Finding:
+    """message is shown to people (also in the fixed report); instruction is for the assistant only."""
     llm = {"status": "error", "error": message}
     if missing:
         llm["missing"] = missing
+    if instruction:
+        llm["instruction"] = instruction
     return Finding(llm, None)
 
 

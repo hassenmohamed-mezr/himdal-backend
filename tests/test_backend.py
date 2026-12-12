@@ -205,7 +205,8 @@ def test_tool_service_error_is_reported_not_hidden():
     c, g, t = make([text("failed because age")], risk_status=422)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 20})}).json()
     assert r["results"] == []
-    assert "The clinical operation for this message could not run:" in system(g) and "35 and 84" in system(g)
+    assert "The clinical operation for this message could not run:" in system(g) and "35 to 84" in system(g)
+    assert "do not ask for another age" in system(g)
 
 
 def test_image_tool_without_image_is_an_error_to_the_llm():
@@ -477,7 +478,8 @@ def test_no_key_plain_question_gets_a_plain_message():
 def test_no_key_and_a_failed_operation_says_why():
     c, g, t = make([], key="", risk_status=422)
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps({"age": 20})}).json()
-    assert r["results"] == [] and r["text"].startswith("Could not complete:") and "35 and 84" in r["text"]
+    assert r["results"] == [] and r["text"].startswith("Could not complete:") and "35 to 84" in r["text"]
+    assert "do not ask" not in r["text"]                                       # instructions for the assistant never reach people
 
 
 def test_report_lists_missing_factors_and_notes():
@@ -694,4 +696,4 @@ def test_out_of_range_age_is_declined_not_re_asked():
     c, g, t = make([tool_call("estimate_clinical_risk", {"age": 30}), text("It cannot be calculated for her.")])
     c.post("/api/chat", data={"message": "New patient, 30 years old. Estimate her risk."})
     p = json.loads([m for m in g.requests[1][0]["messages"] if m["role"] == "tool"][0]["content"])
-    assert t.calls == [] and "cannot be calculated for a 30-year-old" in p["error"] and "do not ask for another age" in p["error"]
+    assert t.calls == [] and "cannot be calculated for a 30-year-old" in p["error"] and "do not ask for another age" in p["instruction"]
