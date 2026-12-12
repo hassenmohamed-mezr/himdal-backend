@@ -78,6 +78,8 @@ class Agent:
             user_content = ((user_text + "\n") if user_text else "") + tag
         else:
             user_content = user_text or "(empty message)"
+            if lang == "ar":                  # earlier English turns pull the LLM to English; the last words it reads decide
+                user_content += "\n[الرد باللغة العربية فقط]"
         out = AgentResult(text="")
 
         attached = self._run_attached(att, session, out) if att.any else []

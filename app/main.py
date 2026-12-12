@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from .agent import Agent
 from .config import Settings, get_settings
-from .keys import KeyError_, KeyPool
+from .keys import _KEY_RE as KEY_FORMAT, KeyError_, KeyPool
 from .llm import GroqClient
 from .schemas import PatientStrict
 from .sessions import SessionStore
@@ -71,6 +71,8 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
     def add_key(request: Request, payload: dict = Body(...)):
         only_here(request)
         secret = str(payload.get("key", "")).strip()
+        if not KEY_FORMAT.match(secret):                        # never send something that is not a key to Groq
+            raise HTTPException(400, "This does not look like a Groq key (it starts with gsk_).")
         checked = True
         try:                                                    # ask Groq before saving: a wrong key is caught now, not mid-clinic
             r = groq.http.get(f"{s.groq_base_url}/models", headers={"Authorization": f"Bearer {secret}"}, timeout=10.0)

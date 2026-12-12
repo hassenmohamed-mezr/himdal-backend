@@ -637,3 +637,18 @@ def test_keys_never_appear_in_logs(caplog):
     with caplog.at_level(logging.INFO, logger="himdal"):
         c.post("/api/chat", data={"message": "hi"})
     assert K1 not in caplog.text and K2 not in caplog.text and "key=...aaaa" in caplog.text
+
+
+
+def test_malformed_key_is_refused_without_calling_groq():
+    c, g = keyed_app({})
+    r = c.post("/api/settings/keys", json={"key": "not-a-key"})
+    assert r.status_code == 400 and "does not look like" in r.json()["detail"] and g.requests == []
+
+
+def test_arabic_question_after_english_turns_is_marked_arabic():
+    c, g, t = make([text("a"), text("b")])
+    c.post("/api/chat", data={"sessionId": "mix", "message": "", "clinical": json.dumps(FORM)})
+    c.post("/api/chat", data={"sessionId": "mix", "message": "هل هي محتاجة خزعة؟"})
+    last = g.requests[1][0]["messages"][-1]["content"]
+    assert last.endswith("[الرد باللغة العربية فقط]") and "Reply language: Arabic" in system(g, 1)
