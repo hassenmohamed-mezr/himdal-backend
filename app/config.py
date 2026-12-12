@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -50,7 +50,9 @@ class Settings:
     history_turns: int = 8                                    # earlier turns the LLM sees
     max_message_chars: int = 4000
     max_image_mb: int = 300
-    cors_origins: tuple[str, ...] = field(default_factory=lambda: ("*",))   # CORS_ORIGINS=http://localhost:8000,...
+    # The launcher serves the UI from this backend (same address, no CORS needed). These origins only allow the UI's
+    # stand-alone dev server; CORS_ORIGINS=* opens it to any web page, which can then send patient data here.
+    cors_origins: tuple[str, ...] = ("http://localhost:8080", "http://127.0.0.1:8080")
     ui_dir: str = ""                                          # UI_DIR  path of Heimdall_UI to serve at "/" (optional)
 
     @classmethod
@@ -64,7 +66,8 @@ class Settings:
         source = ".env" if file_env.get("GROQ_API_KEY", "").strip() else ("environment" if key else "")
         if source == ".env" and os.environ.get("GROQ_API_KEY", "").strip() not in ("", key):
             print("NOTE: a different GROQ_API_KEY is set in the shell environment; the one in .env is used.")
-        origins = tuple(o.strip() for o in e.get("CORS_ORIGINS", "*").split(",") if o.strip()) or ("*",)
+        raw_origins = e.get("CORS_ORIGINS")
+        origins = d.cors_origins if raw_origins is None or not raw_origins.strip() else tuple(o.strip() for o in raw_origins.split(",") if o.strip())
         return cls(
             groq_api_key=key,
             key_source=source,

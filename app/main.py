@@ -1,7 +1,7 @@
-"""HIMDAL backend. Run:  uvicorn app.main:app --port 8000
+"""Himdal backend. Run:  uvicorn app.main:app --port 8000
 
 POST /api/chat   multipart: sessionId, message, clinical (JSON, optional), image (file, optional), language (ar|en, optional)
-              -> {"sessionId", "text", "results": [{"tool","status","data"}], "language", "error"?}
+              -> {"sessionId", "text", "results": [{"tool","status","data"}], "status": {"level","en","ar"}, "language", "error"?}
 GET  /api/health
 """
 from __future__ import annotations
@@ -17,10 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from .agent import Agent, GroqClient
+from .agent import Agent
 from .config import Settings, get_settings
+from .llm import GroqClient
+from .schemas import PatientStrict
 from .sessions import SessionStore
-from .tools import Attachments, PatientStrict, Toolbox
+from .tools import Attachments, Toolbox
 
 ALLOWED_IMAGE = {".dcm", ".dicom", ".png", ".jpg", ".jpeg"}
 
@@ -33,11 +35,12 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if not s.groq_api_key:
-            print("WARNING: GROQ_API_KEY is not set (put it in .env). Chat will answer with a configuration message.")
+            print("WARNING: GROQ_API_KEY is not set (put it in .env). Forms and images still give a written report.")
         yield
 
-    app = FastAPI(title="HIMDAL backend", lifespan=lifespan)
-    app.add_middleware(CORSMiddleware, allow_origins=list(s.cors_origins), allow_methods=["*"], allow_headers=["*"])
+    app = FastAPI(title="Himdal backend", lifespan=lifespan)
+    if s.cors_origins:
+        app.add_middleware(CORSMiddleware, allow_origins=list(s.cors_origins), allow_methods=["GET", "POST"], allow_headers=["*"])
     toolbox = Toolbox(s, tools_http)
     agent = Agent(s, GroqClient(s, groq_http), toolbox)
     sessions = SessionStore()
@@ -66,16 +69,18 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
             blob = image.file.read(s.max_image_mb * 2**20 + 1)
             if len(blob) > s.max_image_mb * 2**20:
                 raise HTTPException(413, f"image too large (max {s.max_image_mb} MB)")
+            if not blob:
+                raise HTTPException(400, "the image file is empty")
             att.image = (image.filename, blob)
         session = sessions.get(sessionId)
-        with session.lock:                                     # one turn at a time per conversation
+        with session.lock:                                     # one turn at a time per patient
             res = agent.run(session, message, att, language)
-        body = {"sessionId": session.id, "text": res.text, "results": res.results, "language": session.lang}
+        body = {"sessionId": session.id, "text": res.text, "results": res.results, "status": res.status, "language": session.lang}
         if res.error:
             body["error"] = res.error
         return body
 
-    if s.ui_dir and Path(s.ui_dir).is_dir():                   # optional: serve the UI from the same address
+    if s.ui_dir and Path(s.ui_dir).is_dir():                   # serve the UI from the same address (the launcher does this)
         app.mount("/", StaticFiles(directory=s.ui_dir, html=True), name="ui")
     return app
 

@@ -1,61 +1,78 @@
-# HIMDAL backend
+# Himdal backend
 
-The chat agent of HIMDAL: receives the doctor's message (+ clinical form and/or mammogram), lets a Groq LLM choose
-the right HIMDAL operation, runs it, and has the LLM **report** the results (no opinions, no diagnosis, Arabic or English).
+The assistant behind the Himdal screen. It receives a message, a clinical form and/or a mammogram for one patient,
+runs the clinical risk and mammogram services, and writes a short answer for the **doctor or the clinic
+secretary**: where the patient stands and what is still missing from her record. It never talks about models or
+statistics, and it never gives medical advice.
 
 ```
-UI (Heimdall_UI) ──POST /api/chat──► backend (this repo, :8000) ──Groq tool calling──► LLM
-                                         ├─ estimate_clinical_risk ─► risk service   (:8001)  bcsc-clinical-risk-research
-                                         └─ analyze_mammogram      ─► mammo service  (:8002)  mammogram-cancer-classifier
+UI ──POST /api/chat──► backend (:8000) ──► risk service  (:8001)  BCSC_Risk_Estimation
+                            │          └─► mammo service (:8002)  mammogram-cancer-classifier
+                            └──► Groq LLM (writes the answer; optional)
 ```
-The two tools run as separate processes because both repos have a top-level `src` package and different dependency
-versions (scikit-learn vs PyTorch). The backend only talks HTTP to them.
 
-## Setup
-```
-pip install -r requirements.txt
-copy .env.example .env        # Windows   (Linux/macOS: cp)
-# edit .env  ->  GROQ_API_KEY=gsk_...
-uvicorn app.main:app --port 8000
-```
-Where things are configured: `.env` (API key, model, service URLs) -> `app/config.py` (defaults) ·
-wording of the agent -> `app/prompts.py` · tool definitions the LLM sees -> `app/tools.py` (`TOOL_SPECS`).
+## How one turn works
 
-## Run everything
-```
-# 1) clinical risk service   (in bcsc-clinical-risk-research, with api/risk_api.py from this package)
-uvicorn api.risk_api:app --port 8001
-# 2) mammography service     (in mammogram-cancer-classifier; needs weights/himdal_mammo_bundle.pt, see its README)
-uvicorn api.mammo_api:app --port 8002
-# 3) backend
-uvicorn app.main:app --port 8000
-# 4) UI: in Heimdall_UI/js/api.js set USE_MOCK=false and API_BASE_URL='http://127.0.0.1:8000', then
-python -m http.server 5500    # open http://localhost:5500   (or set UI_DIR in .env to serve it from :8000)
-```
-No models yet? `MOCK_TOOLS=1` returns canned tool results so you can test the UI + LLM wording.
+1. **Attached data runs first, without the LLM.** A form goes to the risk service (plus a second call for the
+   reference at the same age), an image to the mammogram service; both at once when both are attached.
+   Form values are used exactly as entered.
+2. **Findings.** `app/findings.py` turns raw service output into patient facts in plain words (risk %, compared
+   with the reference for her age, what is recorded and what is not, above/below the alert threshold, whether an
+   area is marked). Model names, calibration, validation figures and internal fields never leave this step.
+3. **Status.** From the latest findings of the patient: *above the line* (mammogram above its threshold),
+   *near the line* (clinical risk above the same-age reference), *below the line*, or *no results yet*. The UI uses
+   the same rules.
+4. **Answer.** The LLM writes the reply from the findings (`app/prompts.py`): the status, up to four short lines,
+   under 90 words, in Arabic or English. Typed questions may let the LLM run an operation itself.
+5. **Without the LLM** (no key, rate limit, outage) the same findings give a fixed-wording report, so a form or an
+   image always gets a written answer.
+
+## Layout
+
+| File | Job |
+| --- | --- |
+| `app/main.py` | HTTP routes, upload checks |
+| `app/agent.py` | one turn: run operations, ask the LLM, fall back |
+| `app/tools.py` | the two operations as the LLM sees them, and how they run |
+| `app/services.py` | HTTP clients for the two model services (+ `MOCK_TOOLS`) |
+| `app/findings.py` | raw results → patient facts, status, fixed-wording report |
+| `app/prompts.py` | everything the LLM is told |
+| `app/llm.py` | Groq client, retries, safe logging |
+| `app/schemas.py` | the 11 clinical inputs and their names in English and Arabic |
+| `app/sessions.py`, `app/config.py` | per-patient memory, settings |
 
 ## API
-`POST /api/chat` (multipart): `sessionId`, `message`, `clinical` (JSON, the 11 fields), `image` (DICOM/PNG/JPG), `language` (`ar`|`en`, optional)
+
+`POST /api/chat` (multipart): `sessionId` (the patient id), `message`, `clinical` (JSON, the 11 fields), `image`
+(DICOM/PNG/JPG), `language` (`ar`|`en`, optional).
+
 ```json
-{ "sessionId": "...", "text": "...", "language": "ar",
-  "results": [ {"tool": "clinical_risk", "status": "completed", "data": {"risk_1y": 0.64, "weighted_average": 0.0064, "models": {...}, "inputs": {...}}},
-               {"tool": "mammography",   "status": "completed", "data": {"probability": 0.031, "decision": true, "threshold": 0.0144, "threshold_name": "balanced",
-                                                                   "box_normalized": [x1,y1,x2,y2], "preview": "data:image/jpeg;base64,...", "disclaimer": "..."}} ] }
+{ "sessionId": "...", "text": "...", "language": "en",
+  "status": {"level": "above", "en": "Above the line: needs the doctor's review.", "ar": "..."},
+  "results": [ {"tool": "clinical_risk", "status": "completed", "data": {"weighted_average": 0.0072, "age_reference": 0.005, "inputs": {...}, "notes": [...]}},
+               {"tool": "mammography", "status": "completed", "data": {"probability": 0.031, "decision": true, "threshold": 0.0144,
+                                                                  "box_normalized": [x1,y1,x2,y2], "preview": "data:image/jpeg;base64,..."}} ],
+  "error": "rate_limit" }
 ```
-`GET /api/health` shows whether the key is set and whether each tool service is reachable.
+`error` appears only when the LLM step failed; `text` is then the fixed-wording report. `GET /api/health` shows
+whether the key is set and whether each service is reachable.
 
-## How the agent behaves
-* A submitted form or attached image forces the first LLM step to be a tool call (`tool_choice=required`); chit-chat runs no tool.
-* Form values are passed to the tool **verbatim**; the LLM cannot change patient data. Values typed in chat are validated twice (here and by the tool).
-* The LLM never receives images/base64. It receives small JSON results (percentages, threshold, validation figures).
-* Same operation + same arguments runs once per turn; at most `MAX_TOOL_ROUNDS` LLM rounds.
-* If Groq fails after a tool ran, the cards are still returned with a short message and `"error"`.
-* Answers follow Result / Evidence / Limits (النتيجة / الإثبات / حدود النتيجة), spoken as "HIMDAL", without opinions or recommendations.
+## Run
 
-## Tests
-`pytest` (20 tests; Groq and the tool services are faked, no key or models needed).
+The HIMDAL launcher starts everything. Alone: `pip install -r requirements.txt`, copy `.env.example` to `.env`,
+then `uvicorn app.main:app --port 8000`. `MOCK_TOOLS=1` returns canned results (no models needed).
 
-## Known limits
-* Sessions live in memory (restart = new conversations). No login, no per-user quotas yet.
-* The "no opinions" rule is enforced by the prompt, not by a filter; check real conversations before a demo.
+## Check
+
+```
+pytest                              # 50 tests; Groq and the services are faked
+python scripts/prompt_check.py      # real Groq answers for 7 scenarios, flags forbidden words (needs GROQ_API_KEY)
+```
+
+## Limits
+
+* Patient memory is in RAM: a restart forgets earlier results (the UI keeps its own copy).
+* No login. Anyone who can reach port 8000 can use it; keep it on the clinic computer or a trusted network.
+* The "no advice, no model talk" rules live in the prompt; `prompt_check.py` catches forbidden words, not tone.
+  Read real answers before a demonstration.
 * Research/demo only. Not a medical device.
