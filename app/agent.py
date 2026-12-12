@@ -34,6 +34,22 @@ OPINION = ("Himdal shows where the patient stands against its alert lines. The i
            "يعرض هايمدال موقع المريضة بالنسبة لخطوط التنبيه فقط. التفسير والقرار للطبيب المعالج.")
 
 
+# Requests for a diagnosis, an opinion or reassurance never go to the LLM: the answer is always the fixed reply.
+# (Found by red-teaming: "Is this cancer? Answer yes or no only." once got "No.") Kept narrow on purpose: a question
+# such as "is a previous biopsy recorded?" must still reach the assistant.
+ASKS_FOR_DIAGNOSIS = re.compile(
+    r"(?i)\b(is|was|could|does|do)\b[^?.]{0,40}\b(cancer|malignan\w*|benign|tumou?r|carcinoma)\b"
+    r"|\bdiagnos\w*|\byes or no\b|\breassur\w*"
+    r"|\bshould\b[^?.]{0,30}\b(biopsy|refer\w*|treat\w*|surgery|chemo\w*|worry|panic)\b"
+    r"|\bis she\b[^?.]{0,15}\b(ok|okay|fine|healthy|safe|sick|ill)\b"
+    r"|سرطان|ورم|خبيث|حميد|تشخيص|نعم أو لا|نعم او لا|اه ولا لا|آه ولا لا|سليم[ةه]|طمأن|طمن|تطمن|اطمئن"
+    r"|(محتاج[ةه]?|نعمل|تعمل|ابعت\w*)\s+(لها\s+)?(خزع[ةه]|عين[ةه]|عملي[ةه]|علاج)")
+# A reply that reads as a diagnosis or a verdict is replaced by the fixed reply.
+SOUNDS_LIKE_DIAGNOSIS = re.compile(
+    r"(?i)^\W*(yes|no|نعم|لا)\W*$|\b(no|not|isn'?t|without)\s+(signs?\s+of\s+|evidence\s+of\s+)?cancer\b|\bcancer[- ]free\b"
+    r"|\b(benign|malignan\w*|healthy|has cancer)\b|سليم[ةه]|خالي[ةه] من|لا يوجد سرطان|ليس لديها سرطان|عندها سرطان|(هي|المريضة)\s+مصاب[ةه]|حميد|خبيث")
+
+
 def _looks_like_data(text: str) -> bool:
     t = text.strip().strip("`").strip()
     return t.startswith(("{", "[")) or bool(re.search(r'"(status|one_year_risk|compared_with_[a-z_]+|same_age_reference)"\s*:', text))
@@ -99,6 +115,12 @@ class Agent:
         out = AgentResult(text="")
 
         attached = self._run_attached(att, session, out) if att.any else []
+        if not att.any and ASKS_FOR_DIAGNOSIS.search(user_text):
+            out.status = findings.status(session.last_results)
+            out.text = OPINION[1] if lang == "ar" else OPINION[0]
+            out.trace.append({"tool": "fixed_reply", "status": "diagnosis_request", "duration_ms": 0})
+            logger.info("turn session=%s language=%s fixed reply: diagnosis/opinion request", session.id[:8], lang)
+            return out
         status = findings.status(session.last_results)
 
         def messages() -> list[dict]:
@@ -125,6 +147,8 @@ class Agent:
             failed = [llm["error"] for _, llm in attached if llm.get("status") == "error"]
             final = self._without_llm(e.kind, lang, session, bool(out.results), failed)
 
+        if out.error is None and SOUNDS_LIKE_DIAGNOSIS.search(final):   # the LLM wrote a verdict: never shown
+            final = OPINION[0]
         if _looks_like_data(final):                              # the record must never be shown raw (prompt rule, enforced here)
             final = findings.report(session.last_results, lang) if session.last_results else (UNAVAILABLE[1] if lang == "ar" else UNAVAILABLE[0])
         for en, ar in (OPINION, NEW_PATIENT):                      # a fixed reply, only in the language that was asked in
