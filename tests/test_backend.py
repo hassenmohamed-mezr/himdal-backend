@@ -69,6 +69,16 @@ class FakeTools:
         return httpx.Response(200, json={"ok": True})
 
 
+def main_calls(t):
+    """Tool calls without the age-reference lookup (same age, every other clinical field unknown)."""
+    def is_ref(path, body):
+        if path != "/api/risk/predict":
+            return False
+        d = json.loads(body)
+        return all(v is None for k, v in d.items() if k != "age") and len(t.calls) > 1
+    return [c for c in t.calls if not is_ref(*c)]
+
+
 def make(replies, key="gsk_test", risk_status=200, **kw):
     g, t = FakeGroq(replies), FakeTools(risk_status)
     s = Settings(groq_api_key=key, **kw)
@@ -102,6 +112,32 @@ def test_llm_sees_percent_values_and_unknown_fields_only():
     assert p["weighted_average_percent"] == 0.64 and p["models_percent"] == {"Logistic Regression": 0.65, "Gradient Boosting": 0.73}
     assert p["inputs_used"] == {"age": 60} and "bmi" in p["inputs_unknown"] and "age" not in p["inputs_unknown"]
     assert "input_notes" not in p                                          # older risk service: no warnings key, nothing added
+    assert len(t.calls) == 1 and p["age_reference_percent"] == 0.64       # only age given: no second call, reference = estimate
+
+
+def test_age_reference_is_same_age_with_everything_else_unknown():
+    c, g, t = make([text("ok")])
+    r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
+    ref_call = json.loads(t.calls[1][1])
+    assert t.calls[1][0] == "/api/risk/predict" and ref_call["age"] == FORM["age"]
+    assert all(v is None for k, v in ref_call.items() if k != "age")
+    assert r["results"][0]["data"]["age_reference"] == RISK["weighted_average"]
+    p = json.loads([m for m in g.requests[0][0]["messages"] if m["role"] == "tool"][0]["content"])
+    assert "age_reference_percent" in p and "not a population statistic" in p["age_reference_meaning"]
+
+
+def test_age_reference_failure_does_not_break_the_result():
+    class RefFails(FakeTools):
+        def __call__(self, request):
+            if request.url.path == "/api/risk/predict" and any(p == "/api/risk/predict" for p, _ in self.calls):
+                self.calls.append((request.url.path, request.content))
+                return httpx.Response(500, json={"detail": "boom"})
+            return super().__call__(request)
+    g, t = FakeGroq([text("ok")]), RefFails()
+    app = create_app(Settings(groq_api_key="gsk_test"), groq_http=httpx.Client(transport=httpx.MockTransport(g)),
+                     tools_http=httpx.Client(transport=httpx.MockTransport(t)))
+    r = TestClient(app).post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
+    assert r["results"][0]["data"]["age_reference"] is None and r["results"][0]["data"]["risk_1y"] == 0.64
 
 
 def test_risk_service_warnings_reach_the_llm_as_input_notes(monkeypatch):
@@ -167,7 +203,7 @@ def test_both_attachments_run_once_before_single_explanation_call(caplog):
         r = c.post("/api/chat", data={"sessionId": "both-session", "message": "", "clinical": json.dumps(FORM)},
                    files={"image": ("a.png", b"PRIVATE_IMAGE_BYTES", "image/png")}).json()
     assert [x["tool"] for x in r["results"]] == ["clinical_risk", "mammography"]
-    assert [path for path, _ in t.calls] == ["/api/risk/predict", "/api/mammo/analyze"]
+    assert [path for path, _ in t.calls] == ["/api/risk/predict", "/api/risk/predict", "/api/mammo/analyze"]   # 2nd = age reference
     assert len(g.requests) == 1 and g.requests[0][0]["tool_choice"] == "none"
     wire = json.dumps(g.requests[0][0])
     assert "PRIVATE_IMAGE_BYTES" not in wire and "base64" not in wire
@@ -191,7 +227,7 @@ def test_llm_failures_give_a_message_and_keep_tool_cards(key, status, kind):
     if status:
         assert r["results"] and r["results"][0]["tool"] == "clinical_risk"       # the computed result is not lost
     if kind == "no_key":
-        assert len(t.calls) == 1 and r["results"][0]["tool"] == "clinical_risk"
+        assert len(main_calls(t)) == 1 and r["results"][0]["tool"] == "clinical_risk"
 
 
 def test_failed_turn_does_not_pollute_history():
@@ -300,7 +336,7 @@ def test_attachment_card_survives_tool_use_failed_retry():
     c, g, t = make([failed, text("clinical explanation")])
     r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
     assert r["results"][0]["tool"] == "clinical_risk" and "error" not in r
-    assert len(g.requests) == 2 and len(t.calls) == 1
+    assert len(g.requests) == 2 and len(main_calls(t)) == 1
     assert all(body["tool_choice"] == "none" for body, _ in g.requests)
 
 
@@ -309,7 +345,7 @@ def test_empty_or_truncated_attachment_explanation_keeps_card():
     c, g, t = make([truncated])
     r = c.post("/api/chat", data={"message": ""}, files={"image": ("scan.png", b"pixels", "image/png")}).json()
     assert r["results"][0]["tool"] == "mammography" and r["error"] == "tool_use_failed"
-    assert len(t.calls) == 1
+    assert len(main_calls(t)) == 1
 
 
 def test_groq_warning_includes_status_without_api_key(caplog):

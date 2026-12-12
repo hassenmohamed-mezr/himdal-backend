@@ -169,6 +169,7 @@ class Toolbox:
         models = {k: raw[k] for k in MODEL_LABELS}
         avg = raw["weighted_average"]
         used = {k: v for k, v in patient.items() if v is not None}
+        reference = self._age_reference(patient, avg)
         llm = {
             "status": "ok",
             "operation": "one-year breast-cancer risk estimate (BCSC-based, average of Logistic Regression and Gradient Boosting)",
@@ -178,12 +179,30 @@ class Toolbox:
             "inputs_unknown": [k for k in PATIENT_FIELDS if patient[k] is None],
             "limits": "Estimate from clinical risk factors only. Not a diagnosis. Does not use the mammogram.",
         }
+        if reference is not None:
+            llm["age_reference_percent"] = _pct(reference)
+            llm["age_reference_meaning"] = ("the same models' estimate for a woman of the same age with every other "
+                                            "factor unknown; a reference point, not a population statistic")
         notes = [w.get("message", "") for w in raw.get("warnings") or [] if isinstance(w, dict)]
         if notes:                                       # how the service interpreted the inputs (additive, optional)
             llm["input_notes"] = notes
         ui = {"tool": "clinical_risk", "status": "completed",
-              "data": {"risk_1y": _pct(avg, 4), "weighted_average": avg, "models": models, "inputs": patient}}
+              "data": {"risk_1y": _pct(avg, 4), "weighted_average": avg, "models": models, "inputs": patient,
+                       "age_reference": reference}}
         return Outcome(llm, ui)
+
+    def _age_reference(self, patient: dict, avg: float) -> float | None:
+        """Risk for the same age with every other field unknown: the UI's 'typical for her age' mark.
+        Optional: any failure returns None and the main result is unaffected."""
+        if all(v is None for k, v in patient.items() if k != "age"):
+            return avg                                  # only age was given: the estimate IS the reference
+        if self.s.mock_tools:
+            return 0.0050
+        try:
+            r = self.http.post(f"{self.s.risk_url}/api/risk/predict", json={k: (v if k == "age" else None) for k, v in patient.items()})
+            return float(r.json()["weighted_average"]) if r.status_code < 400 else None
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            return None
 
     # ---------------------------------------------------------------- mammography
     def _mammo(self, args: dict, att: Attachments) -> Outcome:
