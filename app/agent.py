@@ -24,8 +24,8 @@ logger = logging.getLogger("himdal")
 # the response's "error" field and in the log.
 UNAVAILABLE = ("Himdal's written assistant is unavailable right now. Try again in a moment.",
                "المساعد الكتابي في هايمدال غير متاح حالياً. حاول مرة أخرى بعد قليل.")
-NOT_SET_UP = ("Himdal's written assistant is not set up correctly on this computer. Results of forms and images still work.",
-              "المساعد الكتابي في هايمدال غير مُعدّ بشكل صحيح على هذا الجهاز. نتائج النماذج والصور تعمل كالمعتاد.")
+NOT_SET_UP = ("Himdal's written assistant has no working Groq key. Add one from Settings. Results of forms and images still work.",
+              "لا يوجد مفتاح Groq صالح للمساعد الكتابي. أضف مفتاحاً من الإعدادات. نتائج النماذج والصور تعمل كالمعتاد.")
 
 
 @dataclass

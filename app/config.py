@@ -53,7 +53,12 @@ class Settings:
     # The launcher serves the UI from this backend (same address, no CORS needed). These origins only allow the UI's
     # stand-alone dev server; CORS_ORIGINS=* opens it to any web page, which can then send patient data here.
     cors_origins: tuple[str, ...] = ("http://localhost:8080", "http://127.0.0.1:8080")
+    keys_file: str = ""                                       # HIMDAL_KEYS_FILE  where screen-added Groq keys are saved
+    settings_from_network: bool = False                       # SETTINGS_FROM_NETWORK=1  allow the key screen from other computers
     ui_dir: str = ""                                          # UI_DIR  path of Heimdall_UI to serve at "/" (optional)
+
+    def keys_path(self) -> Path:
+        return Path(self.keys_file) if self.keys_file else ROOT / "data" / "groq_keys.json"
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
@@ -87,6 +92,8 @@ class Settings:
             max_image_mb=int(e.get("MAX_IMAGE_MB", d.max_image_mb)),
             cors_origins=origins,
             ui_dir=e.get("UI_DIR", "").strip(),
+            keys_file=e.get("HIMDAL_KEYS_FILE", "").strip(),
+            settings_from_network=_flag(e.get("SETTINGS_FROM_NETWORK")),
         )
 
 

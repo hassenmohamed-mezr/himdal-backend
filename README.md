@@ -37,9 +37,20 @@ UI ──POST /api/chat──► backend (:8000) ──► risk service  (:8001)
 | `app/services.py` | HTTP clients for the two model services (+ `MOCK_TOOLS`) |
 | `app/findings.py` | raw results → patient facts, status, fixed-wording report |
 | `app/prompts.py` | everything the LLM is told |
-| `app/llm.py` | Groq client, retries, safe logging |
+| `app/llm.py` | Groq client, key rotation, safe logging |
+| `app/keys.py` | the Groq keys: up to 10 from the screen, saved, rested or set aside |
 | `app/schemas.py` | the 11 clinical inputs and their names in English and Arabic |
 | `app/sessions.py`, `app/config.py` | per-patient memory, settings |
+
+## Groq keys
+
+Keys come from the UI's Settings screen (up to 10, saved in `data/groq_keys.json`, git-ignored) plus `GROQ_API_KEY`
+from `.env` as the last fallback. One key is used until Groq says it reached its limit (429); then the next ready key
+is used at once, and the first one rests for as long as Groq asks. A key Groq rejects (401/403) is set aside until a
+restart. Only when every key is resting does the backend wait (twice, at most 10 s), then it answers with the
+fixed-wording report. The full key is never sent back to the screen and is masked in the logs. The key endpoints
+answer only requests from this computer unless `SETTINGS_FROM_NETWORK=1`. The key file is plain text: anyone who can
+read the backend folder can read the keys.
 
 ## API
 
@@ -54,7 +65,8 @@ UI ──POST /api/chat──► backend (:8000) ──► risk service  (:8001)
                                                                   "box_normalized": [x1,y1,x2,y2], "preview": "data:image/jpeg;base64,..."}} ],
   "error": "rate_limit" }
 ```
-`error` appears only when the LLM step failed; `text` is then the fixed-wording report. `GET /api/health` shows
+`error` appears only when the LLM step failed; `text` is then the fixed-wording report. `GET/POST/DELETE /api/settings/keys` list (masked), add (`{"key": "gsk_..."}`, checked with Groq first) and remove keys.
+`GET /api/health` shows
 whether the key is set and whether each service is reachable.
 
 ## Run
@@ -65,7 +77,7 @@ then `uvicorn app.main:app --port 8000`. `MOCK_TOOLS=1` returns canned results (
 ## Check
 
 ```
-pytest                              # 50 tests; Groq and the services are faked
+pytest                              # 62 tests; Groq and the services are faked
 python scripts/prompt_check.py      # real Groq answers for 7 scenarios, flags forbidden words (needs GROQ_API_KEY)
 ```
 

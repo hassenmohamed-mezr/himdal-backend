@@ -16,6 +16,11 @@ from app.tools import TOOL_SPECS, safe_filename
 from app import findings
 
 @pytest.fixture(autouse=True)
+def _keys_in_tmp(monkeypatch, tmp_path):
+    monkeypatch.setattr(Settings, "keys_path", lambda self: tmp_path / "groq_keys.json")
+
+
+@pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     import app.llm as L
     monkeypatch.setattr(L.time, "sleep", lambda s: None)
@@ -246,7 +251,7 @@ def test_llm_failures_give_a_message_and_keep_tool_cards(key, status, kind):
 
 
 def test_failed_turn_does_not_pollute_history():
-    c, g, t = make([401, text("ok")])
+    c, g, t = make([503, text("ok")])
     c.post("/api/chat", data={"sessionId": "z", "message": "first"})
     c.post("/api/chat", data={"sessionId": "z", "message": "second"})
     msgs = [m for m in g.requests[1][0]["messages"] if m["role"] == "user"]
@@ -466,7 +471,7 @@ def test_no_key_still_gives_a_full_written_report_in_both_languages():
 def test_no_key_plain_question_gets_a_plain_message():
     c, g, t = make([], key="")
     r = c.post("/api/chat", data={"message": "hello"}).json()
-    assert r["error"] == "no_key" and "not set up" in r["text"] and "GROQ" not in r["text"]
+    assert r["error"] == "no_key" and "Add one from Settings" in r["text"] and "GROQ" not in r["text"]
 
 
 def test_no_key_and_a_failed_operation_says_why():
@@ -507,7 +512,7 @@ def test_cors_is_closed_by_default(tmp_path):
 def test_rejected_key_says_set_up_not_try_again():
     c, g, t = make([401])
     r = c.post("/api/chat", data={"message": "hello"}).json()
-    assert r["error"] == "auth" and "not set up correctly" in r["text"] and "Try again" not in r["text"]
+    assert r["error"] == "auth" and "Add one from Settings" in r["text"] and "Try again" not in r["text"]
 
 
 def test_attachment_turn_carries_a_draft_in_the_reply_language():
@@ -524,3 +529,111 @@ def test_plain_question_has_no_draft():
     c, g, t = make([text("a")])
     c.post("/api/chat", data={"message": "hello"})
     assert "# DRAFT REPLY" not in system(g)
+
+
+
+# ------------------------------------------------------------------ several Groq keys
+K1, K2, K3 = "gsk_" + "a" * 40, "gsk_" + "b" * 40, "gsk_" + "c" * 40
+
+
+class KeyedGroq(FakeGroq):
+    """Answers per key: {key: [replies...]}; records which key each request used."""
+    def __init__(self, per_key):
+        super().__init__([])
+        self.per_key, self.used = {k: list(v) for k, v in per_key.items()}, []
+
+    def __call__(self, request):
+        if request.url.path.endswith("/models"):
+            key = request.headers["authorization"].split()[1]
+            return httpx.Response(401 if key == K3 else 200, json={"data": []})
+        key = request.headers["authorization"].split()[1]
+        self.used.append(key[-4:])
+        self.requests.append((json.loads(request.content), key))
+        item = self.per_key[key].pop(0)
+        if isinstance(item, int):
+            return httpx.Response(item, headers={"retry-after": "30"} if item == 429 else {}, json={"error": {"message": "x"}})
+        return httpx.Response(200, json={"choices": [{"message": item}]})
+
+
+def keyed_app(per_key, env_key=""):
+    g = KeyedGroq(per_key)
+    app = create_app(Settings(groq_api_key=env_key, settings_from_network=True),
+                     groq_http=httpx.Client(transport=httpx.MockTransport(g)),
+                     tools_http=httpx.Client(transport=httpx.MockTransport(FakeTools())))
+    return TestClient(app), g
+
+
+def test_keys_are_added_from_settings_masked_and_saved(tmp_path):
+    c, g = keyed_app({})
+    r = c.post("/api/settings/keys", json={"key": K1}).json()
+    assert r["count"] == 1 and r["keys"][0]["ending"] == "aaaa" and r["checked"] is True
+    assert K1 not in json.dumps(c.get("/api/settings/keys").json())             # the full key never goes back to the screen
+    saved = json.loads((tmp_path / "groq_keys.json").read_text())
+    assert saved["keys"][0]["secret"] == K1
+    c2, _ = keyed_app({})                                                      # a restart reads them back
+    assert c2.get("/api/settings/keys").json()["count"] == 1
+
+
+def test_add_rejects_bad_duplicate_refused_and_eleventh_key():
+    c, g = keyed_app({})
+    assert c.post("/api/settings/keys", json={"key": "hello"}).status_code == 400
+    assert "rejected" in c.post("/api/settings/keys", json={"key": K3}).json()["detail"]
+    for i in range(10):
+        assert c.post("/api/settings/keys", json={"key": f"gsk_{i:02d}" + "x" * 30}).status_code == 200
+    assert c.post("/api/settings/keys", json={"key": "gsk_" + "y" * 32}).status_code == 400   # the 11th
+    assert "already" in c.post("/api/settings/keys", json={"key": "gsk_00" + "x" * 30}).json()["detail"]
+
+
+def test_remove_key_and_env_key_cannot_be_removed():
+    c, g = keyed_app({}, env_key=K2)
+    kid = c.post("/api/settings/keys", json={"key": K1}).json()["added"]
+    keys = c.get("/api/settings/keys").json()["keys"]
+    assert [k["source"] for k in keys] == ["settings", ".env"]                 # .env key is the last fallback
+    assert c.delete(f"/api/settings/keys/{kid}").json()["count"] == 0
+    assert c.delete("/api/settings/keys/env").status_code == 400
+
+
+def test_rate_limited_key_hands_over_to_the_next_at_once():
+    c, g = keyed_app({K1: [429], K2: [text("from key two"), text("still two")]})
+    c.post("/api/settings/keys", json={"key": K1}); c.post("/api/settings/keys", json={"key": K2})
+    r = c.post("/api/chat", data={"message": "hello"}).json()
+    assert r["text"] == "from key two" and g.used == ["aaaa", "bbbb"]
+    r2 = c.post("/api/chat", data={"message": "again"}).json()                  # stays on key two while key one rests
+    assert r2["text"] == "still two" and g.used[-1] == "bbbb"
+    states = {k["ending"]: k["state"] for k in c.get("/api/settings/keys").json()["keys"]}
+    assert states == {"aaaa": "resting", "bbbb": "ready"}
+
+
+def test_rejected_key_is_set_aside():
+    c, g = keyed_app({K1: [401], K2: [text("ok")]})
+    c.post("/api/settings/keys", json={"key": K1}); c.post("/api/settings/keys", json={"key": K2})
+    assert c.post("/api/chat", data={"message": "hi"}).json()["text"] == "ok"
+    assert {k["ending"]: k["state"] for k in c.get("/api/settings/keys").json()["keys"]}["aaaa"] == "rejected"
+
+
+def test_all_keys_resting_gives_the_fixed_report_and_rate_limit():
+    c, g = keyed_app({K1: [429], K2: [429]})
+    c.post("/api/settings/keys", json={"key": K1}); c.post("/api/settings/keys", json={"key": K2})
+    r = c.post("/api/chat", data={"message": "", "clinical": json.dumps(FORM)}).json()
+    assert r["error"] == "rate_limit" and r["text"].startswith("Below the line.") and r["results"]
+
+
+def test_all_keys_rejected_says_add_a_key():
+    c, g = keyed_app({K1: [401]})
+    c.post("/api/settings/keys", json={"key": K1})
+    r = c.post("/api/chat", data={"message": "hi"}).json()
+    assert r["error"] == "auth" and "Add one from Settings" in r["text"]
+
+
+def test_settings_only_from_this_computer():
+    c, g, t = make([])                                    # TestClient's address is not local
+    assert c.get("/api/settings/keys").status_code == 403
+    assert c.post("/api/settings/keys", json={"key": K1}).status_code == 403
+
+
+def test_keys_never_appear_in_logs(caplog):
+    c, g = keyed_app({K1: [429], K2: [text("ok")]})
+    c.post("/api/settings/keys", json={"key": K1}); c.post("/api/settings/keys", json={"key": K2})
+    with caplog.at_level(logging.INFO, logger="himdal"):
+        c.post("/api/chat", data={"message": "hi"})
+    assert K1 not in caplog.text and K2 not in caplog.text and "key=...aaaa" in caplog.text
