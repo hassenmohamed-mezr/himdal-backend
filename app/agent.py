@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -31,6 +32,11 @@ NOT_SET_UP = ("Himdal's written assistant has no working Groq key. Add one from 
 OPINION = ("Himdal shows where the patient stands against its alert lines. The interpretation and the decision belong to "
            "the treating physician.",
            "يعرض هايمدال موقع المريضة بالنسبة لخطوط التنبيه فقط. التفسير والقرار للطبيب المعالج.")
+
+
+def _looks_like_data(text: str) -> bool:
+    t = text.strip().strip("`").strip()
+    return t.startswith(("{", "[")) or bool(re.search(r'"(status|one_year_risk|compared_with_[a-z_]+|same_age_reference)"\s*:', text))
 
 
 @dataclass
@@ -114,6 +120,8 @@ class Agent:
             failed = [llm["error"] for _, llm in attached if llm.get("status") == "error"]
             final = self._without_llm(e.kind, lang, session, bool(out.results), failed)
 
+        if _looks_like_data(final):                              # the record must never be shown raw (prompt rule, enforced here)
+            final = findings.report(session.last_results, lang) if session.last_results else (UNAVAILABLE[1] if lang == "ar" else UNAVAILABLE[0])
         if lang == "ar" and final.strip().rstrip(".") == OPINION[0].rstrip("."):
             final = OPINION[1]                                   # the fixed reply, in the language that was asked in
         out.status = findings.status(session.last_results)

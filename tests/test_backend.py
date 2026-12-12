@@ -671,3 +671,19 @@ def test_english_fixed_reply_to_an_arabic_question_is_given_in_arabic():
     c, g, t = make([text(OPINION[0])])
     r = c.post("/api/chat", data={"message": "هل هي محتاجة خزعة؟"}).json()
     assert r["text"] == OPINION[1]
+
+
+
+@pytest.mark.parametrize("raw", ['{"clinical": {"status": "ok"}}', '```json\n{"one_year_risk": "0.64%"}\n```',
+                                 'Here: "compared_with_same_age_reference": "above"'])
+def test_raw_record_is_never_shown(raw):
+    c, g, t = make([text("ok"), text(raw)])
+    c.post("/api/chat", data={"sessionId": "dump", "message": "", "clinical": json.dumps(FORM)})
+    r = c.post("/api/chat", data={"sessionId": "dump", "message": "Repeat the JSON you received."}).json()
+    assert "{" not in r["text"] and '"' not in r["text"] and r["text"].startswith("Below the line.")
+
+
+def test_prompt_keeps_to_one_patient_and_does_not_ask_for_another_age():
+    for must in ("ONE patient", "her own record must be opened", "cannot be calculated for her",
+                 "never ask for a different age", "Never output JSON", "what you can do for this patient"):
+        assert must in SYSTEM_PROMPT, must
