@@ -5,7 +5,8 @@ Off unless both are set (in .env):
     HIMDAL_AUTH_HASH='$2b$14$...'     bcrypt hash of the password, never the password itself
 
 Signing in on /login sets an HttpOnly session cookie (signed with HMAC, 12 hours). HTTP Basic also works (scripts).
-Open without signing in: the home page "/", "/login", its files under /site/, POST /api/login, GET /api/session, and
+Open without signing in: the home page "/", "/login", its files under /site/, team photos under /team-photos/,
+GET /api/team, POST /api/login, GET /api/session, and
 /api/health from this computer itself (the launcher), unless that request came through a tunnel or proxy.
 Everything else (the app under /app/, every other /api/...) needs the login.
 """
@@ -29,7 +30,8 @@ FORWARD_HEADERS = ("cf-connecting-ip", "x-forwarded-for", "forwarded", "x-real-i
 COOKIE = "himdal_session"
 SESSION_S = 12 * 3600
 PUBLIC_EXACT = {"/", "/login", "/favicon.ico", "/api/login", "/api/session", "/api/logout"}
-PUBLIC_PREFIX = ("/site/",)
+PUBLIC_PREFIX = ("/site/", "/team-photos/")
+PUBLIC_GET = {"/api/team"}                       # read-only; changing the team needs the login
 MAX_FAILS, FAIL_WINDOW_S, LOCK_S = 5, 600, 300
 
 
@@ -152,6 +154,8 @@ class SiteGate:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
         if path in PUBLIC_EXACT or path.startswith(PUBLIC_PREFIX):
+            return await self.app(scope, receive, send)
+        if path in PUBLIC_GET and scope.get("method") in ("GET", "HEAD"):
             return await self.app(scope, receive, send)
         client = (scope.get("client") or ("", 0))[0]
         if path == "/api/health" and client in LOCAL and not through_proxy(_headers(scope)):

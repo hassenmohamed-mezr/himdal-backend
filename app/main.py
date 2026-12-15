@@ -26,6 +26,7 @@ from .keys import _KEY_RE as KEY_FORMAT, KeyError_, KeyPool
 from .llm import GroqClient
 from .schemas import PatientStrict
 from .sessions import SessionStore
+from .team import TeamError, TeamStore
 from .tools import Attachments, Toolbox
 
 ALLOWED_IMAGE = {".dcm", ".dicom", ".png", ".jpg", ".jpeg"}
@@ -159,8 +160,64 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
         headers = {"Set-Cookie": auth.cookie_header("", is_https(request.scope), clear=True)} if auth else {}
         return JSONResponse({"ok": True}, headers=headers)
 
-    # ------------------------------------------------------------------ pages: home "/", sign in "/login", the app "/app/"
+    # ------------------------------------------------------------------ team (public list, edits need the login)
     ui = Path(s.ui_dir) if s.ui_dir else None
+    team = TeamStore(s.keys_path().parent, (ui / "site" / "team") if ui else None)
+    app.state.team = team
+
+    def team_call(fn, *a):
+        try:
+            return fn(*a)
+        except TeamError as e:
+            raise HTTPException(400, str(e))
+        except KeyError:
+            raise HTTPException(404, "No such team member.")
+
+    async def read_photo(photo: UploadFile | None) -> bytes | None:
+        if photo is None or not photo.filename:
+            return None
+        data = await photo.read(3 * 2**20 + 1)
+        return data or None
+
+    @app.get("/api/team")
+    def team_list():
+        return team.public()
+
+    @app.get("/team-photos/{name}", include_in_schema=False)
+    def team_photo(name: str):
+        p = team.photo_path(name)
+        if p is None:
+            raise HTTPException(404, "Not found")
+        return FileResponse(p, headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/team")
+    async def team_add(name: str = Form(...), role: str = Form(""), photo: UploadFile | None = File(None)):
+        return team_call(team.add, name, role, await read_photo(photo))
+
+    @app.post("/api/team/order")
+    def team_order(payload: dict = Body(...)):
+        ids = payload.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise HTTPException(400, "ids must be a list of member ids.")
+        return team_call(team.reorder, ids)
+
+    @app.post("/api/team/slots")
+    def team_slots(payload: dict = Body(...)):
+        try:
+            n = int(payload.get("slots"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "slots must be a number.")
+        return team_call(team.set_slots, n)
+
+    @app.put("/api/team/{mid}")
+    async def team_update(mid: str, name: str = Form(...), role: str = Form(""), photo: UploadFile | None = File(None)):
+        return team_call(team.update, mid, name, role, await read_photo(photo))
+
+    @app.delete("/api/team/{mid}")
+    def team_remove(mid: str):
+        return team_call(team.remove, mid)
+
+    # ------------------------------------------------------------------ pages: home "/", sign in "/login", the app "/app/"
     if ui and ui.is_dir():                                     # serve the UI from the same address (the launcher does this)
         def page(name: str, fallback: str):
             f = ui / name

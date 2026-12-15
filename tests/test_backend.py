@@ -855,3 +855,69 @@ def test_half_configured_login_refuses_to_start():
         make([], auth_user="u")
     with _pt.raises(SystemExit):
         make([], auth_user="u", auth_hash="plain-password")
+
+
+# ------------------------------------------------------------------ team (Contributors page)
+JPG = b"\xff\xd8\xff\xe0" + b"0" * 200
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 200
+
+
+def _team_site(tmp_path, seed=True, **kw):
+    ui = tmp_path / "ui"
+    (ui / "site" / "team").mkdir(parents=True)
+    (ui / "index.html").write_text("<p>app</p>")
+    if seed:
+        (ui / "site" / "team" / "a.jpg").write_bytes(JPG)
+        (ui / "site" / "team" / "seed.json").write_text(json.dumps(
+            {"slots": 7, "members": [{"name": "Eng. A", "role": "Supervisor", "photo": "a.jpg"}, {"name": "Eng. B", "role": ""}]}))
+    c, _, _ = make([], ui_dir=str(ui), **kw)
+    return c
+
+
+def test_team_starts_from_the_seed_and_is_public(tmp_path):
+    c = _team_site(tmp_path, auth_user="u", auth_hash=_HASH)
+    t = c.get("/api/team").json()
+    assert t["slots"] == 7 and [m["name"] for m in t["members"]] == ["Eng. A", "Eng. B"]
+    assert t["members"][0]["role"] == "Supervisor" and t["members"][1]["photo"] == ""
+    assert c.get(t["members"][0]["photo"]).content == JPG                        # photo is public too
+    assert (tmp_path / "team.json").is_file()                                    # copied into the data folder
+
+
+def test_team_changes_need_the_login(tmp_path):
+    c = _team_site(tmp_path, auth_user="u", auth_hash=_HASH)
+    assert c.post("/api/team", data={"name": "X"}).status_code == 401
+    mid = c.get("/api/team").json()["members"][0]["id"]
+    assert c.put(f"/api/team/{mid}", data={"name": "X"}).status_code == 401
+    assert c.delete(f"/api/team/{mid}").status_code == 401
+    assert c.post("/api/team/order", json={"ids": []}).status_code == 401
+
+
+def test_team_add_edit_photo_order_remove(tmp_path):
+    c = _team_site(tmp_path, seed=False)
+    t = c.post("/api/team", data={"name": "  Eng. Hassen  Mohamed ", "role": "Team Leader"},
+               files={"photo": ("me.jpg", JPG, "image/jpeg")}).json()
+    h = t["members"][0]
+    assert h["name"] == "Eng. Hassen Mohamed" and h["photo"].endswith(".jpg")
+    t = c.post("/api/team", data={"name": "Eng. Irene"}).json()
+    i = t["members"][1]
+    t = c.put(f"/api/team/{i['id']}", data={"name": "Eng. Irene Hedra", "role": ""}, files={"photo": ("p.png", PNG, "image/png")}).json()
+    assert t["members"][1]["name"] == "Eng. Irene Hedra" and t["members"][1]["photo"].endswith(".png")
+    assert c.get(t["members"][1]["photo"]).content == PNG
+    t = c.post("/api/team/order", json={"ids": [i["id"], h["id"]]}).json()
+    assert [m["id"] for m in t["members"]] == [i["id"], h["id"]]
+    t = c.delete(f"/api/team/{h['id']}").json()
+    assert [m["id"] for m in t["members"]] == [i["id"]]
+    assert c.get(h["photo"]).status_code == 404                                   # its photo is gone
+    assert c.post("/api/team/slots", json={"slots": 9}).json()["slots"] == 9
+
+
+def test_team_rejects_bad_input(tmp_path):
+    c = _team_site(tmp_path, seed=False)
+    assert c.post("/api/team", data={"name": "   "}).status_code == 400
+    assert c.post("/api/team", data={"name": "x" * 61}).status_code == 400
+    assert c.post("/api/team", data={"name": "A"}, files={"photo": ("x.gif", b"GIF89a....", "image/gif")}).status_code == 400
+    assert c.post("/api/team", data={"name": "A"}, files={"photo": ("big.jpg", JPG + b"0" * (3 * 2**20), "image/jpeg")}).status_code == 400
+    assert c.put("/api/team/nosuchid1234", data={"name": "A"}).status_code == 404
+    assert c.post("/api/team/order", json={"ids": ["x"]}).status_code == 400
+    assert c.get("/team-photos/../team.json").status_code == 404
+    assert c.post("/api/team/slots", json={"slots": 99}).status_code == 400
