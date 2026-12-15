@@ -757,3 +757,51 @@ def test_naming_the_relatives_factor_is_not_a_verdict():
     c, g, t = make([text("- غير مسجل: أم أو أخت أو ابنة مصابة بسرطان الثدي.")])
     r = c.post("/api/chat", data={"message": "إيه الناقص في ملفها؟"}).json()
     assert r["text"].startswith("- غير مسجل")
+
+
+# ------------------------------------------------------------------ one login for the whole site (HIMDAL_AUTH_USER/HASH)
+import base64 as _b64
+
+import bcrypt as _bcrypt
+
+_PW = "demo-Pass-123"
+_HASH = _bcrypt.hashpw(_PW.encode(), _bcrypt.gensalt(4)).decode()
+
+
+def _basic(user, pw):
+    return {"Authorization": "Basic " + _b64.b64encode(f"{user}:{pw}".encode()).decode()}
+
+
+def test_login_off_by_default():
+    c, _, _ = make([])
+    assert c.get("/api/settings/keys").status_code != 401
+
+
+def test_login_required_everywhere_when_set(tmp_path):
+    (tmp_path / "ui").mkdir()
+    (tmp_path / "ui" / "index.html").write_text("<p>ui</p>")
+    c, _, _ = make([], auth_user="himdal-admin", auth_hash=_HASH, ui_dir=str(tmp_path / "ui"))
+    for path in ("/", "/api/settings/keys", "/api/health"):
+        r = c.get(path)
+        assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
+    assert c.get("/", headers=_basic("himdal-admin", "wrong")).status_code == 401
+    assert c.get("/", headers=_basic("someone", _PW)).status_code == 401
+    assert c.get("/", headers=_basic("himdal-admin", _PW)).text == "<p>ui</p>"
+    assert c.get("/api/health", headers=_basic("himdal-admin", _PW)).json()["ok"] is True
+
+
+def test_health_open_only_locally_without_a_tunnel():
+    s = Settings(groq_api_key="k", auth_user="u", auth_hash=_HASH)
+    app = create_app(s, tools_http=httpx.Client(transport=httpx.MockTransport(FakeTools())))
+    local = TestClient(app, client=("127.0.0.1", 5000))
+    assert local.get("/api/health").status_code == 200                       # the launcher's check
+    assert local.get("/api/health", headers={"cf-connecting-ip": "203.0.113.9"}).status_code == 401   # same, via the tunnel
+    assert local.get("/").status_code == 401                                 # everything else still needs the login
+
+
+def test_half_configured_login_refuses_to_start():
+    import pytest as _pt
+    with _pt.raises(SystemExit):
+        make([], auth_user="u")
+    with _pt.raises(SystemExit):
+        make([], auth_user="u", auth_hash="plain-password")

@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from .agent import Agent
+from .auth import BasicAuth
 from .config import Settings, get_settings
 from .keys import _KEY_RE as KEY_FORMAT, KeyError_, KeyPool
 from .llm import GroqClient
@@ -41,6 +42,10 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
         yield
 
     app = FastAPI(title="Himdal backend", lifespan=lifespan)
+    if s.auth_user or s.auth_hash:
+        if not (s.auth_user and s.auth_hash.startswith("$2")):
+            raise SystemExit("HIMDAL_AUTH_USER and HIMDAL_AUTH_HASH must both be set (the hash is bcrypt, starting with $2).")
+        app.add_middleware(BasicAuth, user=s.auth_user, password_hash=s.auth_hash)   # outermost: runs before CORS and routes
     if s.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=list(s.cors_origins), allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])
     toolbox = Toolbox(s, tools_http)

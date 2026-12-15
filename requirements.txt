@@ -3,4 +3,5 @@ uvicorn
 python-multipart
 httpx
 pydantic>=2
+bcrypt
 pytest

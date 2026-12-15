@@ -56,6 +56,8 @@ class Settings:
     keys_file: str = ""                                       # HIMDAL_KEYS_FILE  where screen-added Groq keys are saved
     settings_from_network: bool = False                       # SETTINGS_FROM_NETWORK=1  allow the key screen from other computers
     ui_dir: str = ""                                          # UI_DIR  path of Heimdall_UI to serve at "/" (optional)
+    auth_user: str = ""                                       # HIMDAL_AUTH_USER  one login for the whole site (with the hash)
+    auth_hash: str = ""                                       # HIMDAL_AUTH_HASH  bcrypt hash of its password
 
     def keys_path(self) -> Path:
         return Path(self.keys_file) if self.keys_file else ROOT / "data" / "groq_keys.json"
@@ -97,6 +99,8 @@ class Settings:
             ui_dir=e.get("UI_DIR", "").strip(),
             keys_file=e.get("HIMDAL_KEYS_FILE", "").strip(),
             settings_from_network=_flag(e.get("SETTINGS_FROM_NETWORK")),
+            auth_user=e.get("HIMDAL_AUTH_USER", "").strip(),
+            auth_hash=e.get("HIMDAL_AUTH_HASH", "").strip(),
         )
 
 
