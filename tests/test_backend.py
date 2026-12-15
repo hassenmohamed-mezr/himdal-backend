@@ -772,21 +772,71 @@ def _basic(user, pw):
     return {"Authorization": "Basic " + _b64.b64encode(f"{user}:{pw}".encode()).decode()}
 
 
-def test_login_off_by_default():
-    c, _, _ = make([])
-    assert c.get("/api/settings/keys").status_code != 401
+def _site(tmp_path, **kw):
+    ui = tmp_path / "ui"
+    (ui / "site").mkdir(parents=True)
+    (ui / "index.html").write_text("<p>app</p>")
+    (ui / "home.html").write_text("<p>home</p>")
+    (ui / "login.html").write_text("<p>login</p>")
+    (ui / "site" / "site.css").write_text("body{}")
+    c, _, _ = make([], ui_dir=str(ui), **kw)
+    return c
 
 
-def test_login_required_everywhere_when_set(tmp_path):
-    (tmp_path / "ui").mkdir()
-    (tmp_path / "ui" / "index.html").write_text("<p>ui</p>")
-    c, _, _ = make([], auth_user="himdal-admin", auth_hash=_HASH, ui_dir=str(tmp_path / "ui"))
-    for path in ("/", "/api/settings/keys", "/api/health"):
-        r = c.get(path)
-        assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
-    assert c.get("/", headers=_basic("himdal-admin", "wrong")).status_code == 401
-    assert c.get("/", headers=_basic("someone", _PW)).status_code == 401
-    assert c.get("/", headers=_basic("himdal-admin", _PW)).text == "<p>ui</p>"
+def test_without_login_home_is_public_and_login_goes_to_the_app(tmp_path):
+    c = _site(tmp_path)
+    assert c.get("/").text == "<p>home</p>"
+    assert c.get("/app/").text == "<p>app</p>"
+    assert c.get("/login", follow_redirects=False).headers["location"] == "/app/"
+    assert c.get("/api/session").json() == {"auth": False, "signedIn": True}
+
+
+def test_home_and_login_are_public_the_app_and_api_are_not(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    assert c.get("/").text == "<p>home</p>"
+    assert c.get("/login").text == "<p>login</p>"
+    assert c.get("/site/site.css").status_code == 200
+    r = c.get("/app/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login?next=/app/"
+    for path in ("/api/settings/keys", "/api/health"):
+        assert c.get(path).status_code == 401
+    assert c.get("/api/session").json() == {"auth": True, "signedIn": False}
+
+
+def test_sign_in_sets_a_session_cookie_that_opens_the_app(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    assert c.post("/api/login", json={"username": "himdal-admin", "password": "wrong"}).status_code == 401
+    assert c.post("/api/login", json={"username": "someone", "password": _PW}).status_code == 401
+    r = c.post("/api/login", json={"username": "himdal-admin", "password": _PW})
+    assert r.status_code == 200 and "HttpOnly" in r.headers["set-cookie"] and "SameSite=Lax" in r.headers["set-cookie"]
+    assert c.get("/app/").text == "<p>app</p>"
+    assert c.get("/api/session").json()["signedIn"] is True
+    assert c.get("/login", follow_redirects=False).headers["location"] == "/app/"
+    c.post("/api/logout")
+    assert c.get("/app/", follow_redirects=False).status_code == 303
+
+
+def test_forged_or_expired_cookie_is_refused(tmp_path):
+    from app.auth import Auth
+    a = Auth("himdal-admin", _HASH, secret="s1")
+    good = a.new_token()
+    assert a.token_ok(good)
+    assert not Auth("himdal-admin", _HASH, secret="s2").token_ok(good)          # another server secret
+    raw = _b64.urlsafe_b64decode(good).decode().split("|")
+    raw[1] = "1"                                                                 # expired long ago, same signature
+    assert not a.token_ok(_b64.urlsafe_b64encode("|".join(raw).encode()).decode())
+
+
+def test_too_many_wrong_passwords_lock_the_sender(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    for _ in range(5):
+        assert c.post("/api/login", json={"username": "himdal-admin", "password": "x"}).status_code == 401
+    assert c.post("/api/login", json={"username": "himdal-admin", "password": _PW}).status_code == 429
+
+
+def test_basic_auth_still_works_for_scripts(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    assert c.get("/app/", headers=_basic("himdal-admin", _PW)).text == "<p>app</p>"
     assert c.get("/api/health", headers=_basic("himdal-admin", _PW)).json()["ok"] is True
 
 
@@ -796,7 +846,7 @@ def test_health_open_only_locally_without_a_tunnel():
     local = TestClient(app, client=("127.0.0.1", 5000))
     assert local.get("/api/health").status_code == 200                       # the launcher's check
     assert local.get("/api/health", headers={"cf-connecting-ip": "203.0.113.9"}).status_code == 401   # same, via the tunnel
-    assert local.get("/").status_code == 401                                 # everything else still needs the login
+    assert local.get("/api/settings/keys").status_code == 401                # everything else still needs the login
 
 
 def test_half_configured_login_refuses_to_start():

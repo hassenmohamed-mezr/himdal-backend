@@ -15,11 +15,12 @@ from pathlib import Path
 import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from .agent import Agent
-from .auth import BasicAuth
+from .auth import Auth, SiteGate, client_key, is_https
 from .config import Settings, get_settings
 from .keys import _KEY_RE as KEY_FORMAT, KeyError_, KeyPool
 from .llm import GroqClient
@@ -42,10 +43,12 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
         yield
 
     app = FastAPI(title="Himdal backend", lifespan=lifespan)
+    auth: Auth | None = None
     if s.auth_user or s.auth_hash:
         if not (s.auth_user and s.auth_hash.startswith("$2")):
             raise SystemExit("HIMDAL_AUTH_USER and HIMDAL_AUTH_HASH must both be set (the hash is bcrypt, starting with $2).")
-        app.add_middleware(BasicAuth, user=s.auth_user, password_hash=s.auth_hash)   # outermost: runs before CORS and routes
+        auth = Auth(s.auth_user, s.auth_hash)
+        app.add_middleware(SiteGate, auth=auth)                    # outermost: runs before CORS and routes
     if s.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=list(s.cors_origins), allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])
     toolbox = Toolbox(s, tools_http)
@@ -132,8 +135,54 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
             body["error"] = res.error
         return body
 
-    if s.ui_dir and Path(s.ui_dir).is_dir():                   # serve the UI from the same address (the launcher does this)
-        app.mount("/", StaticFiles(directory=s.ui_dir, html=True), name="ui")
+    # ------------------------------------------------------------------ sign in (only when HIMDAL_AUTH_* is set)
+    @app.get("/api/session")
+    def session_state(request: Request):
+        return {"auth": auth is not None, "signedIn": auth is None or auth.signed_in(request.scope)}
+
+    @app.post("/api/login")
+    def login(request: Request, payload: dict = Body(...)):
+        if auth is None:
+            return {"ok": True}
+        key = client_key(request.scope)
+        if auth.locked(key):
+            raise HTTPException(429, "Too many attempts. Try again in a few minutes.")
+        ok = auth.verify(str(payload.get("username", "")).strip(), str(payload.get("password", "")))
+        auth.record(key, ok)
+        if not ok:
+            raise HTTPException(401, "That username and password do not match.")
+        return JSONResponse({"ok": True}, headers={"Set-Cookie": auth.cookie_header(auth.new_token(), is_https(request.scope)),
+                                                   "Cache-Control": "no-store"})
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        headers = {"Set-Cookie": auth.cookie_header("", is_https(request.scope), clear=True)} if auth else {}
+        return JSONResponse({"ok": True}, headers=headers)
+
+    # ------------------------------------------------------------------ pages: home "/", sign in "/login", the app "/app/"
+    ui = Path(s.ui_dir) if s.ui_dir else None
+    if ui and ui.is_dir():                                     # serve the UI from the same address (the launcher does this)
+        def page(name: str, fallback: str):
+            f = ui / name
+            return FileResponse(f) if f.is_file() else RedirectResponse(fallback, status_code=303)
+
+        @app.get("/", include_in_schema=False)
+        def home():
+            return page("home.html", "/app/")
+
+        @app.get("/login", include_in_schema=False)
+        def login_page(request: Request):
+            if auth is None or auth.signed_in(request.scope):
+                return RedirectResponse("/app/", status_code=303)
+            return page("login.html", "/app/")
+
+        @app.get("/app", include_in_schema=False)
+        def app_no_slash():
+            return RedirectResponse("/app/", status_code=307)
+
+        if (ui / "site").is_dir():
+            app.mount("/site", StaticFiles(directory=ui / "site"), name="site")
+        app.mount("/app", StaticFiles(directory=ui, html=True), name="ui")
     return app
 
 
