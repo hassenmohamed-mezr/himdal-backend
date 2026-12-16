@@ -996,3 +996,12 @@ def test_patients_and_demo_need_the_login(tmp_path):
     assert c.delete("/api/patients/x").status_code == 401
     assert c.post("/api/demo").status_code == 401
     assert c.get("/api/demo/films/demo-1.jpg").status_code == 401
+
+
+def test_interface_files_are_rechecked_after_an_update(tmp_path):
+    c = _site(tmp_path)
+    for path in ("/", "/app/", "/site/site.css"):
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    again = c.get("/site/site.css", headers={"If-None-Match": c.get("/site/site.css").headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"

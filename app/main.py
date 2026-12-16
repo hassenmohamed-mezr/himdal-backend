@@ -35,6 +35,18 @@ from .tools import Attachments, Toolbox
 ALLOWED_IMAGE = {".dcm", ".dicom", ".png", ".jpg", ".jpeg"}
 
 
+# The browser keeps the interface files but asks each time whether they changed. Without this it may run old scripts
+# with a new page after an update, and buttons stop working.
+FRESH = {"Cache-Control": "no-cache"}
+
+
+class FreshFiles(StaticFiles):
+    def file_response(self, *a, **kw):
+        r = super().file_response(*a, **kw)
+        r.headers.update(FRESH)
+        return r
+
+
 def create_app(settings: Settings | None = None, groq_http: httpx.Client | None = None, tools_http: httpx.Client | None = None) -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("himdal").setLevel(logging.INFO)
@@ -246,7 +258,7 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
     if ui and ui.is_dir():                                     # serve the UI from the same address (the launcher does this)
         def page(name: str, fallback: str):
             f = ui / name
-            return FileResponse(f) if f.is_file() else RedirectResponse(fallback, status_code=303)
+            return FileResponse(f, headers=FRESH) if f.is_file() else RedirectResponse(fallback, status_code=303)
 
         @app.get("/", include_in_schema=False)
         def home():
@@ -263,8 +275,8 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
             return RedirectResponse("/app/", status_code=307)
 
         if (ui / "site").is_dir():
-            app.mount("/site", StaticFiles(directory=ui / "site"), name="site")
-        app.mount("/app", StaticFiles(directory=ui, html=True), name="ui")
+            app.mount("/site", FreshFiles(directory=ui / "site"), name="site")
+        app.mount("/app", FreshFiles(directory=ui, html=True), name="ui")
     return app
 
 
