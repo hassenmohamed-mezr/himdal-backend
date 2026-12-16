@@ -82,7 +82,7 @@ then `uvicorn app.main:app --port 8000`. `MOCK_TOOLS=1` returns canned results (
 ## Check
 
 ```
-pytest                              # 111 tests; Groq and the services are faked
+pytest                              # 129 tests; Groq and the services are faked
 python scripts/prompt_check.py      # real Groq answers for 7 scenarios, flags forbidden words (needs GROQ_API_KEY)
 ```
 

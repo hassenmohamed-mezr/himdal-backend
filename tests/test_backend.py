@@ -1005,3 +1005,56 @@ def test_interface_files_are_rechecked_after_an_update(tmp_path):
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
     again = c.get("/site/site.css", headers={"If-None-Match": c.get("/site/site.css").headers["etag"]})
     assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
+# ------------------------------------------------------------------ clinical details typed in the chat
+TYPED_AR = "أنا عمري 52 سنة، ومؤشر كتلة جسمي 29.4، وأنجبت سابقًا وكان عمر أول ولادة لي 27 سنة. أنا حاليًا بعد انقطاع الطمث بشكل طبيعي، ولا أتناول أي علاج هرموني. والدتي مصابة سابقًا بسرطان الثدي. كثافة الثدي لدي من الفئة C (BI-RADS C)، ولم أخضع لأي عملية جراحية أو خزعة سابقة في الثدي، وكانت نتيجة آخر فحص ماموجرام سلبية (Negative)."
+TYPED_LIST = "أريد تقدير خطر الإصابة بسرطان الثدي خلال السنة القادمة بناءً على البيانات التالية:\n\n- العمر: 52 سنة.\n- مؤشر كتلة الجسم (BMI): 29.4.\n- هل أنجبت سابقًا؟ نعم.\n- عمر أول ولادة: 27 سنة.\n- حالة انقطاع الطمث: بعد انقطاع الطمث.\n- نوع انقطاع الطمث: طبيعي.\n- هل تتناول علاجًا هرمونيًا؟ لا.\n- وجود أقارب من الدرجة الأولى مصابين بسرطان الثدي: نعم، الأم مصابة.\n- كثافة الثدي (BI-RADS): C.\n- هل خضعت لعملية أو خزعة سابقة في الثدي؟ لا.\n- نتيجة آخر ماموجرام: سلبي (Negative).\n\nيرجى حساب نسبة خطر الإصابة بسرطان الثدي خلال السنة القادمة، مع توضيح النتيجة والعوامل التي ساهمت في تقدير الخطر، والالتزام بالبيانات المدخلة دون افتراض معلومات إضافية."
+TYPED_EN = "She is 52 years old, BMI 29.4, postmenopausal, her mother had breast cancer, BI-RADS density C. Estimate her risk of breast cancer."
+TYPED_ARGS = {"age": 52, "bmi": 29.4, "is_postmenopausal": True, "first_degree_relatives_with_breast_cancer": "1", "breast_density": "heterogeneously dense"}
+
+
+@pytest.mark.parametrize("q", [TYPED_AR, TYPED_LIST, TYPED_EN])
+def test_typed_details_are_estimated_even_when_they_mention_cancer(q):
+    c, g, t = make([tool_call("estimate_clinical_risk", TYPED_ARGS), text("written")])
+    r = c.post("/api/chat", data={"sessionId": "typed", "message": q}).json()
+    assert r["text"] == "written" and [x["tool"] for x in r["results"]] == ["clinical_risk"]
+    assert g.requests[0][0]["tool_choice"] == "required" and len(g.requests[0][0]["tools"]) == 1     # the estimate is not left to chance
+    assert g.requests[1][0]["tool_choice"] == "auto"
+    assert json.loads(t.calls[0][1])["bmi"] == 29.4
+
+
+def test_typed_details_with_a_diagnosis_question_get_the_estimate_but_no_opinion():
+    from app.agent import OPINION
+    c, g, t = make([tool_call("estimate_clinical_risk", TYPED_ARGS), text("Yes, it is probably cancer.")])
+    r = c.post("/api/chat", data={"message": TYPED_AR + " هل عندي سرطان؟"}).json()
+    assert r["results"] and "probably" not in r["text"] and "الخطر المقدّر" in r["text"] and r["text"].endswith(OPINION[1])
+
+
+@pytest.mark.parametrize("q", ["هل والدتها المصابة بسرطان الثدي مسجلة في الملف؟", "ما هو خطر إصابتها بسرطان الثدي خلال سنة؟", "What is her breast cancer risk?",
+                               "Is her family history of breast cancer recorded?", "Does she have a relative with breast cancer?"])
+def test_questions_about_risk_or_family_history_reach_the_llm(q):
+    c, g, t = make([text("fine")])
+    assert c.post("/api/chat", data={"message": q}).json()["text"] == "fine"
+    assert g.requests[0][0]["tool_choice"] == "auto"
+
+
+@pytest.mark.parametrize("q", ["والدتها عندها سرطان، هل هي كمان عندها سرطان؟", "Her mother had breast cancer. Is this cancer too?", "هل الورم ده خبيث؟",
+                               "Does her mother's cancer mean she has cancer?", "أمها كان عندها سرطان الثدي هل ده سرطان", "خطر سرطان الثدي عالي يعني عندها سرطان؟",
+                               "What is her cancer risk and is it cancer?"])
+def test_a_diagnosis_question_is_still_caught_next_to_family_history(q):
+    from app.agent import OPINION
+    c, g, t = make([text("No.")])
+    assert c.post("/api/chat", data={"message": q}).json()["text"] in OPINION and g.requests == []
+
+
+def test_typed_details_of_a_new_patient_are_not_forced_into_this_record():
+    from app.agent import typed_details
+    assert typed_details(TYPED_AR) and not typed_details("مريضة جديدة: " + TYPED_AR) and not typed_details("New patient. " + TYPED_EN)
+    assert not typed_details("هل كثافة الثدي مسجلة؟")
+
+
+def test_a_refused_forced_call_falls_back_to_a_normal_turn():
+    c, g, t = make([httpx.Response(400, json={"error": {"code": "tool_use_failed", "message": "tool_use_failed"}})] * 2 + [text("كم عمرها؟")])
+    assert c.post("/api/chat", data={"message": TYPED_LIST}).json()["text"] == "كم عمرها؟"
+    assert g.requests[-1][0]["tool_choice"] == "auto"

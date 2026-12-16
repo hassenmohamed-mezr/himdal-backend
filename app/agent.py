@@ -44,6 +44,33 @@ ASKS_FOR_DIAGNOSIS = re.compile(
     r"|\bis she\b[^?.]{0,15}\b(ok|okay|fine|healthy|safe|sick|ill)\b"
     r"|سرطان|ورم|خبيث|حميد|تشخيص|نعم أو لا|نعم او لا|اه ولا لا|آه ولا لا|سليم[ةه]|طمأن|طمن|تطمن|اطمئن"
     r"|(محتاج[ةه]?|نعمل|تعمل|ابعت\w*)\s+(لها\s+)?(خزع[ةه]|عين[ةه]|عملي[ةه]|علاج)")
+# Where the word "cancer" is not a question about her diagnosis: the risk being asked for, and the family-history factor.
+# These phrases are set aside before the check above; a second "cancer" in the same sentence still counts.
+_HARMLESS = re.compile(
+    r"(?i)(خطر|مخاطر|خطور[ةه])\s+(?:\S+\s+){0,3}?\S*سرطان(\s+الثدي)?"
+    r"|(?<!\w)(و?(الا?م|أم|ام|أمها|امها|أمي|امي|والد[ةه]|والدت\w+|أخت\w*|اخت\w*|أخوات\w*|بنت\w*|ابن[ةه]|ابنت\w+|خالت?\w*|عمت\w+|جدت\w+)"
+    r"|قريب\w*|أقارب\w*|اقارب\w*|\w*عائل\w*|\w*عيل[ةه]|الدرج[ةه]\s+الأ?ا?ولى)(?!\w)[^\n.،,؛;؟?!]{0,50}?سرطان(\s+الثدي)?"
+    r"|\b(risk\s+(of|for)\s+(\w+\s+){0,3}?|(breast[- ])?(?=cancer[- ]risk))(breast[- ])?cancer"
+    r"|\b(mother|mom|sister|daughter|aunt|grandmother|relatives?|family)\b[^\n.,;?!]{0,50}?\bcancer")
+
+
+def asks_for_diagnosis(text: str) -> bool:
+    return bool(ASKS_FOR_DIAGNOSIS.search(_HARMLESS.sub(" ", text)))
+
+
+# Clinical details typed in the chat instead of the form: her age and at least three other risk factors.
+_AGE = re.compile(r"(?i)(العمر|عمري|عمرها|السن|سنها|سني|عند[يه]ا?|\bage[d]?)\s*\D{0,6}\d{2}(?!\d)|(?<!\d)\d{2}[\s-]*(سن[ةه]|عام|years?\b|y/?o\b)")
+_FACTORS = [re.compile(p, re.I) for p in (
+    r"bmi|كتل[ةه]|body mass", r"ولاد[ةه]|أنجب|انجب|خلفت|given birth|first birth", r"الطمث|الدور[ةه]|menopaus", r"هرمون|\bhrt\b|hormon",
+    r"الدرج[ةه]\s+الأ?ا?ولى|والدت|أقارب|عائل|\bأم\b|أخت|first.degree|mother|sister|relative|family", r"كثاف[ةه]|bi-?rads|densit|\bdense\b",
+    r"خزع[ةه]|biops|procedure", r"(آخر|اخر)[^\n.]{0,20}ماموجرام|last mammogram")]
+_OTHER_WOMAN = re.compile(r"(?i)\b(new|another|different)\s+(patient|woman)|(مريض[ةه]|حال[ةه]|سيد[ةه])\s+(جديد[ةه]|تاني[ةه]|ثاني[ةه]|أخرى|اخرى)")
+
+
+def typed_details(text: str) -> bool:
+    return bool(_AGE.search(text)) and sum(bool(f.search(text)) for f in _FACTORS) >= 3 and not _OTHER_WOMAN.search(text)
+
+
 # A reply that reads as a diagnosis or a verdict is replaced by the fixed reply.
 SOUNDS_LIKE_DIAGNOSIS = re.compile(
     r"(?i)^\W*(yes|no|نعم|لا)\W*$|\b(no|not|isn'?t|without)\s+(signs?\s+of\s+|evidence\s+of\s+)?cancer\b|\bcancer[- ]free\b"
@@ -115,7 +142,9 @@ class Agent:
         out = AgentResult(text="")
 
         attached = self._run_attached(att, session, out) if att.any else []
-        if not att.any and ASKS_FOR_DIAGNOSIS.search(user_text):
+        asks = not att.any and asks_for_diagnosis(user_text)
+        details = not att.any and typed_details(user_text)
+        if asks and not details:
             out.status = findings.status(session.last_results)
             out.text = OPINION[1] if lang == "ar" else OPINION[0]
             out.trace.append({"tool": "fixed_reply", "status": "diagnosis_request", "duration_ms": 0})
@@ -139,7 +168,7 @@ class Agent:
             if attached:
                 final = (self.groq.chat(messages()).get("content") or "").strip()
             else:
-                final = self._tool_loop(messages(), att, session, out)
+                final = self._tool_loop(messages(), att, session, out, details)
             if not final:
                 raise GroqError("tool_use_failed", "empty answer")
         except GroqError as e:
@@ -148,10 +177,13 @@ class Agent:
             final = self._without_llm(e.kind, lang, session, bool(out.results), failed)
 
         if out.error is None and SOUNDS_LIKE_DIAGNOSIS.search(final):   # the LLM wrote a verdict: never shown
-            final = OPINION[0]
+            final = findings.report(session.last_results, lang) if out.results else OPINION[0]
         if _looks_like_data(final):                              # the record must never be shown raw (prompt rule, enforced here)
             final = findings.report(session.last_results, lang) if session.last_results else (UNAVAILABLE[1] if lang == "ar" else UNAVAILABLE[0])
-        for en, ar in (OPINION, NEW_PATIENT):                      # a fixed reply, only in the language that was asked in
+        if asks:                                                 # details plus "is it cancer?": the estimate in fixed wording, never an opinion
+            opinion = OPINION[1] if lang == "ar" else OPINION[0]
+            final = f"{findings.report(session.last_results, lang)}\n{opinion}" if out.results else opinion
+        for en, ar in (() if asks else (OPINION, NEW_PATIENT)):                      # a fixed reply, only in the language that was asked in
             if en.rstrip(".") in final and (lang == "ar" or ar.rstrip(".") in final):
                 final = ar if lang == "ar" else en
             elif ar.rstrip(".") in final and lang == "en":
@@ -168,11 +200,20 @@ class Agent:
                     out.status["level"], f"fallback reason={out.error}" if out.error else "ok")
         return out
 
-    def _tool_loop(self, messages: list[dict], att: Attachments, session: Session, out: AgentResult) -> str:
+    def _tool_loop(self, messages: list[dict], att: Attachments, session: Session, out: AgentResult, details: bool = False) -> str:
+        """details: her clinical details are typed in the message, so the first step must be the estimate."""
         done: dict[str, dict] = {}
         for rnd in range(self.s.max_tool_rounds + 1):
             last = rnd == self.s.max_tool_rounds
-            msg = self.groq.chat(messages, TOOL_SPECS, "none" if last else "auto")
+            if details and rnd == 0:
+                try:
+                    msg = self.groq.chat(messages, TOOL_SPECS[:1], "required")
+                except GroqError as e:
+                    if e.kind not in ("tool_use_failed", "bad_request"):
+                        raise
+                    msg = self.groq.chat(messages, TOOL_SPECS, "auto")        # let it answer, e.g. ask for what is unclear
+            else:
+                msg = self.groq.chat(messages, TOOL_SPECS, "none" if last else "auto")
             calls = msg.get("tool_calls") or []
             if not calls or last:
                 return (msg.get("content") or "").strip()
