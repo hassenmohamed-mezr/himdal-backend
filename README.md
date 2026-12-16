@@ -42,6 +42,7 @@ UI ──POST /api/chat──► backend (:8000) ──► risk service  (:8001)
 | `app/schemas.py` | the 11 clinical inputs and their names in English and Arabic |
 | `app/sessions.py`, `app/config.py` | per-patient memory (saved to `data/patients.json`), settings |
 | `app/auth.py`, `app/team.py` | the optional login, the Contributors page |
+| `app/music.py` | the welcome music of the public pages (files in `data/music/`) |
 | `app/demo.py`, `app/demo_day.json` | the demo day |
 
 ## Groq keys
@@ -82,7 +83,7 @@ then `uvicorn app.main:app --port 8000`. `MOCK_TOOLS=1` returns canned results (
 ## Check
 
 ```
-pytest                              # 129 tests; Groq and the services are faked
+pytest                              # 136 tests; Groq and the services are faked
 python scripts/prompt_check.py      # real Groq answers for 7 scenarios, flags forbidden words (needs GROQ_API_KEY)
 ```
 

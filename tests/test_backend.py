@@ -1058,3 +1058,77 @@ def test_a_refused_forced_call_falls_back_to_a_normal_turn():
     c, g, t = make([httpx.Response(400, json={"error": {"code": "tool_use_failed", "message": "tool_use_failed"}})] * 2 + [text("كم عمرها؟")])
     assert c.post("/api/chat", data={"message": TYPED_LIST}).json()["text"] == "كم عمرها؟"
     assert g.requests[-1][0]["tool_choice"] == "auto"
+
+
+# ------------------------------------------------------------------ welcome music
+MP3 = b"ID3" + b"\0" * 2000
+
+
+def _add_track(c, title="Calm", data=MP3, **kw):
+    return c.post("/api/music/library", files={"file": ("x.mp3", data, "audio/mpeg")}, data={"title": title, "seconds": "111.6"}, **kw)
+
+
+def test_music_first_track_plays_and_visitors_see_only_the_chosen_one(tmp_path):
+    c = make([])[0]
+    assert c.get("/api/music").json() == {"track": None, "volume": 0.1}
+    first = _add_track(c).json()
+    lib = _add_track(c, "Second", b"OggS" + b"\0" * 50).json()
+    assert lib["current"] == first["tracks"][0]["id"] and [t["title"] for t in lib["tracks"]] == ["Calm", "Second"]
+    pub = c.get("/api/music").json()
+    assert pub["track"]["title"] == "Calm" and pub["track"]["seconds"] == 111 and "tracks" not in pub
+    second = lib["tracks"][1]
+    c.post("/api/music/settings", json={"current": second["id"], "volume": 12})
+    assert c.get("/api/music").json() == {"track": second, "volume": 0.12}
+
+
+def test_music_can_be_turned_off_and_survives_a_restart(tmp_path):
+    c = make([])[0]
+    _add_track(c)
+    c.post("/api/music/settings", json={"enabled": False})
+    assert c.get("/api/music").json()["track"] is None
+    again = make([])[0]
+    assert again.get("/api/music/library").json()["enabled"] is False and len(again.get("/api/music/library").json()["tracks"]) == 1
+
+
+def test_music_file_is_served_in_parts(tmp_path):
+    c = make([])[0]
+    url = _add_track(c).json()["tracks"][0]["url"]
+    r = c.get(url, headers={"Range": "bytes=0-9"})                 # lets the next page continue where this one stopped
+    assert r.status_code == 206 and r.content == MP3[:10] and r.headers["content-type"] == "audio/mpeg"
+    assert c.get("/site-music/..%2Fmusic.json").status_code == 404 and c.get("/site-music/nothere123.mp3").status_code == 404
+
+
+def test_removing_the_chosen_track_moves_to_the_next(tmp_path):
+    c = make([])[0]
+    a = _add_track(c).json()["tracks"][0]
+    b = _add_track(c, "B").json()["tracks"][1]
+    assert c.delete(f"/api/music/library/{a['id']}").json()["current"] == b["id"]
+    assert c.get(a["url"]).status_code == 404
+    assert c.delete(f"/api/music/library/{b['id']}").json()["current"] is None
+    assert c.delete(f"/api/music/library/{b['id']}").status_code == 404
+
+
+def test_music_refuses_other_files_and_bad_settings(tmp_path):
+    c = make([])[0]
+    assert _add_track(c, data=b"<html>").status_code == 400 and _add_track(c, data=b"\x89PNG....").status_code == 400
+    assert _add_track(c, data=b"\xff\xd8\xff\xe0").status_code == 400                                  # a JPEG
+    assert _add_track(c, data=b"ID3" + b"\0" * (15 * 2**20)).status_code == 400
+    for bad in ({"volume": 80}, {"volume": "x"}, {"volume": True}):
+        assert c.post("/api/music/settings", json=bad).status_code == 400
+    assert c.post("/api/music/settings", json={"current": "nope"}).status_code == 404
+
+
+def test_music_title_can_change(tmp_path):
+    c = make([])[0]
+    t = _add_track(c).json()["tracks"][0]
+    assert c.put(f"/api/music/library/{t['id']}", json={"title": "  نسيم  هادئ "}).json()["tracks"][0]["title"] == "نسيم هادئ"
+    assert c.put(f"/api/music/library/{t['id']}", json={"title": " "}).status_code == 400
+
+
+def test_visitors_hear_the_music_but_only_the_team_changes_it(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    track = c.app.state.music.add("Calm", MP3)["tracks"][0]
+    assert c.get("/api/music").json()["track"]["id"] == track["id"] and c.get(track["url"]).status_code == 200
+    assert c.get("/api/music/library").status_code == 401 and _add_track(c).status_code == 401
+    assert c.post("/api/music/settings", json={"enabled": False}).status_code == 401
+    assert c.delete(f"/api/music/library/{track['id']}").status_code == 401

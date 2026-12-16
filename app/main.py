@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from . import demo
 from .agent import Agent
+from .music import MAX_BYTES as MAX_MUSIC, MusicError, MusicStore
 from .auth import Auth, SiteGate, client_key, is_https
 from .config import Settings, get_settings
 from .keys import _KEY_RE as KEY_FORMAT, KeyError_, KeyPool
@@ -253,6 +254,49 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
     @app.delete("/api/team/{mid}")
     def team_remove(mid: str):
         return team_call(team.remove, mid)
+
+    # ------------------------------------------------------------------ welcome music (visitors get the chosen track only)
+    music = MusicStore(s.keys_path().parent)
+    app.state.music = music
+
+    def music_call(fn, *a):
+        try:
+            return fn(*a)
+        except MusicError as e:
+            raise HTTPException(400, str(e)) from e
+        except KeyError as e:
+            raise HTTPException(404, "No such track.") from e
+
+    @app.get("/api/music")
+    def music_public():
+        return JSONResponse(music.public(), headers={"Cache-Control": "no-cache"})
+
+    @app.get("/site-music/{name}", include_in_schema=False)
+    def music_file(name: str):
+        found = music.path(name)
+        if found is None:
+            raise HTTPException(404, "Not found")
+        return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "public, max-age=604800"})   # the name is unique to the file
+
+    @app.get("/api/music/library")
+    def music_library():
+        return music.library()
+
+    @app.post("/api/music/library")
+    def music_add(file: UploadFile = File(...), title: str = Form(""), seconds: float = Form(0)):
+        return music_call(music.add, title or Path(file.filename or "").stem, file.file.read(MAX_MUSIC + 1), seconds)
+
+    @app.put("/api/music/library/{tid}")
+    def music_rename(tid: str, payload: dict = Body(...)):
+        return music_call(music.rename, tid, payload.get("title"))
+
+    @app.delete("/api/music/library/{tid}")
+    def music_remove(tid: str):
+        return music_call(music.remove, tid)
+
+    @app.post("/api/music/settings")
+    def music_settings(payload: dict = Body(...)):
+        return music_call(music.settings, payload)
 
     # ------------------------------------------------------------------ pages: home "/", sign in "/login", the app "/app/"
     if ui and ui.is_dir():                                     # serve the UI from the same address (the launcher does this)

@@ -30,8 +30,8 @@ FORWARD_HEADERS = ("cf-connecting-ip", "x-forwarded-for", "forwarded", "x-real-i
 COOKIE = "himdal_session"
 SESSION_S = 12 * 3600
 PUBLIC_EXACT = {"/", "/login", "/favicon.ico", "/api/login", "/api/session", "/api/logout"}
-PUBLIC_PREFIX = ("/site/", "/team-photos/")
-PUBLIC_GET = {"/api/team"}                       # read-only; changing the team needs the login
+PUBLIC_PREFIX = ("/site/", "/team-photos/", "/site-music/")
+PUBLIC_GET = {"/api/team", "/api/music"}         # read-only; changing the team or the music needs the login
 MAX_FAILS, FAIL_WINDOW_S, LOCK_S = 5, 600, 300
 
 
