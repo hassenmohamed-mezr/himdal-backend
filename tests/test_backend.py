@@ -1,4 +1,5 @@
 import json
+import re
 import logging
 import sys
 from pathlib import Path
@@ -962,6 +963,8 @@ def test_demo_day_loads_nine_consistent_patients(tmp_path):
         assert bool(p["clinical"]) == ("clinical" in facts) and bool(p["mammo"]) == ("mammogram" in facts)
         assert p["messages"][0]["role"] == "status" and "made up" in p["messages"][0]["text"]
         assert p["messages"][-1]["text"].startswith(findings.status(facts)["en"])
+        assert p["messages"][-1]["ar"].startswith(findings.status(facts)["ar"])       # every line comes in both languages
+        assert all(re.search("[\u0600-\u06ff]", m["ar"]) for m in p["messages"])
         assert p["film"] is None                                 # no images on this computer
     assert set(_saved(tmp_path)) == {p["id"] for p in ps}
 
