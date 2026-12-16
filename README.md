@@ -1,6 +1,6 @@
-# Himdal backend
+# Heimdall backend
 
-The assistant behind the Himdal screen. It receives a message, a clinical form and/or a mammogram for one patient,
+The assistant behind the Heimdall screen. It receives a message, a clinical form and/or a mammogram for one patient,
 runs the clinical risk and mammogram services, and writes a short answer for the **doctor or the clinic
 secretary**: where the patient stands and what is still missing from her record. It never talks about models or
 statistics, and it never gives medical advice.
@@ -40,7 +40,9 @@ UI ──POST /api/chat──► backend (:8000) ──► risk service  (:8001)
 | `app/llm.py` | Groq client, key rotation, safe logging |
 | `app/keys.py` | the Groq keys: up to 10 from the screen, saved, rested or set aside |
 | `app/schemas.py` | the 11 clinical inputs and their names in English and Arabic |
-| `app/sessions.py`, `app/config.py` | per-patient memory, settings |
+| `app/sessions.py`, `app/config.py` | per-patient memory (saved to `data/patients.json`), settings |
+| `app/auth.py`, `app/team.py` | the optional login, the Contributors page |
+| `app/demo.py`, `app/demo_day.json` | the demo day |
 
 ## Groq keys
 
@@ -66,25 +68,31 @@ read the backend folder can read the keys.
   "error": "rate_limit" }
 ```
 `error` appears only when the LLM step failed; `text` is then the fixed-wording report. `GET/POST/DELETE /api/settings/keys` list (masked), add (`{"key": "gsk_..."}`, checked with Groq first) and remove keys.
+`DELETE /api/patients/{id}` forgets a patient (memory and the saved copy). `POST/DELETE /api/demo` loads or removes the
+demo day: nine made-up patients from `app/demo_day.json`, with results recorded from the real services; their mammograms
+are shown only if `data/demo/demo-N.jpg` exist.
 `GET /api/health` shows
 whether the key is set and whether each service is reachable.
 
 ## Run
 
-The HIMDAL launcher starts everything. Alone: `pip install -r requirements.txt`, copy `.env.example` to `.env`,
+The Heimdall launcher starts everything. Alone: `pip install -r requirements.txt`, copy `.env.example` to `.env`,
 then `uvicorn app.main:app --port 8000`. `MOCK_TOOLS=1` returns canned results (no models needed).
 
 ## Check
 
 ```
-pytest                              # 62 tests; Groq and the services are faked
+pytest                              # 110 tests; Groq and the services are faked
 python scripts/prompt_check.py      # real Groq answers for 7 scenarios, flags forbidden words (needs GROQ_API_KEY)
 ```
 
 ## Limits
 
-* Patient memory is in RAM: a restart forgets earlier results (the UI keeps its own copy).
-* No login. Anyone who can reach port 8000 can use it; keep it on the clinic computer or a trusted network.
-* The "no advice, no model talk" rules live in the prompt; `prompt_check.py` catches forbidden words, not tone.
+* The latest results of each patient are saved in `data/patients.json` as plain text, so they survive a restart; the
+  conversation does not.
+* The login is one shared account and off by default (`HIMDAL_AUTH_USER`, `HIMDAL_AUTH_HASH`). Without it anyone who can
+  reach port 8000 can use the app; keep it on the clinic computer or a trusted network.
+* The "no advice, no model talk" rules live in the prompt, with a code check for advice and diagnosis wording behind it;
+  `prompt_check.py` catches forbidden words, not tone.
   Read real answers before a demonstration.
 * Research/demo only. Not a medical device.

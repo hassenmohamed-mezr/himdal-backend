@@ -23,13 +23,13 @@ logger = logging.getLogger("himdal")
 
 # Shown when there is nothing to report and the language service failed. No technical words: the reason is in
 # the response's "error" field and in the log.
-UNAVAILABLE = ("Himdal's written assistant is unavailable right now. Try again in a moment.",
+UNAVAILABLE = ("Heimdall's written assistant is unavailable right now. Try again in a moment.",
                "المساعد الكتابي في هايمدال غير متاح حالياً. حاول مرة أخرى بعد قليل.")
-NOT_SET_UP = ("Himdal's written assistant has no working Groq key. Add one from Settings. Results of forms and images still work.",
+NOT_SET_UP = ("Heimdall's written assistant has no working Groq key. Add one from Settings. Results of forms and images still work.",
               "لا يوجد مفتاح Groq صالح للمساعد الكتابي. أضف مفتاحاً من الإعدادات. نتائج النماذج والصور تعمل كالمعتاد.")
 
 
-OPINION = ("Himdal shows where the patient stands against its alert lines. The interpretation and the decision belong to "
+OPINION = ("Heimdall shows where the patient stands against its alert lines. The interpretation and the decision belong to "
            "the treating physician.",
            "يعرض هايمدال موقع المريضة بالنسبة لخطوط التنبيه فقط. التفسير والقرار للطبيب المعالج.")
 

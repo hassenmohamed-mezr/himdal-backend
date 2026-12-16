@@ -1,7 +1,9 @@
-"""Himdal backend. Run:  uvicorn app.main:app --port 8000
+"""Heimdall backend. Run:  uvicorn app.main:app --port 8000
 
 POST /api/chat   multipart: sessionId, message, clinical (JSON, optional), image (file, optional), language (ar|en, optional)
               -> {"sessionId", "text", "results": [{"tool","status","data"}], "status": {"level","en","ar"}, "language", "error"?}
+DELETE /api/patients/{id}   forget one patient: her results, the conversation and the saved copy
+POST/DELETE /api/demo       load / remove the demo day (nine made-up patients, recorded results)
 GET  /api/health
 GET/POST/DELETE /api/settings/keys   Groq keys (this computer only, unless SETTINGS_FROM_NETWORK=1)
 """
@@ -19,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from . import demo
 from .agent import Agent
 from .auth import Auth, SiteGate, client_key, is_https
 from .config import Settings, get_settings
@@ -43,7 +46,7 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
             print("WARNING: no Groq key yet. Add keys from Settings in the UI. Forms and images still give a written report.")
         yield
 
-    app = FastAPI(title="Himdal backend", lifespan=lifespan)
+    app = FastAPI(title="Heimdall backend", lifespan=lifespan)
     auth: Auth | None = None
     if s.auth_user or s.auth_hash:
         if not (s.auth_user and s.auth_hash.startswith("$2")):
@@ -69,7 +72,7 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
 
     def only_here(request: Request) -> None:
         if not s.settings_from_network and (request.client is None or request.client.host not in LOCAL):
-            raise HTTPException(403, "Keys can only be changed on the computer that runs Himdal.")
+            raise HTTPException(403, "Keys can only be changed on the computer that runs Heimdall.")
 
     @app.get("/api/settings/keys")
     def list_keys(request: Request):
@@ -135,6 +138,28 @@ def create_app(settings: Settings | None = None, groq_http: httpx.Client | None 
         if res.error:
             body["error"] = res.error
         return body
+
+    # ------------------------------------------------------------------ patients and the demo day
+    @app.delete("/api/patients/{sid}")
+    def forget_patient(sid: str):
+        return {"ok": True, "known": sessions.remove(sid) > 0}   # unknown is fine: nothing is left either way
+
+    films = s.keys_path().parent / "demo"
+
+    @app.post("/api/demo")
+    def load_demo():
+        return {"patients": demo.load(sessions, films)}
+
+    @app.delete("/api/demo")
+    def remove_demo():
+        return {"ok": True, "removed": sessions.remove(*demo.IDS)}
+
+    @app.get("/api/demo/films/{name}", include_in_schema=False)
+    def demo_film(name: str):
+        p = demo.film_path(films, name)
+        if p is None:
+            raise HTTPException(404, "Not found")
+        return FileResponse(p, headers={"Cache-Control": "private, max-age=3600"})
 
     # ------------------------------------------------------------------ sign in (only when HIMDAL_AUTH_* is set)
     @app.get("/api/session")

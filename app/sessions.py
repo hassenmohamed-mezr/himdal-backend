@@ -49,6 +49,20 @@ class SessionStore:
             self._s.move_to_end(sid)
             return s
 
+    def put(self, sid: str, last_results: dict) -> None:
+        """Start a record over with these results (used by the demo day)."""
+        with self._lock:
+            self._s[sid] = Session(sid, last_results=dict(last_results))
+            self._s.move_to_end(sid)
+
+    def remove(self, *sids: str) -> int:
+        """Forget patients completely: results, conversation and the saved copy. Returns how many were known."""
+        with self._lock:
+            n = sum(self._s.pop((sid or "").strip()[:64], None) is not None for sid in sids)
+        if n:
+            self.save()
+        return n
+
     # ------------------------------------------------------------------ the saved record
     def _load(self) -> None:
         if not self._path:

@@ -921,3 +921,75 @@ def test_team_rejects_bad_input(tmp_path):
     assert c.post("/api/team/order", json={"ids": ["x"]}).status_code == 400
     assert c.get("/team-photos/../team.json").status_code == 404
     assert c.post("/api/team/slots", json={"slots": 99}).status_code == 400
+
+
+# ------------------------------------------------------------------ forgetting a patient, and the demo day
+def _saved(tmp_path):
+    f = tmp_path / "patients.json"
+    return json.loads(f.read_text(encoding="utf-8"))["patients"] if f.is_file() else {}
+
+
+def test_removed_patient_is_forgotten_on_disk_and_in_the_next_answer(tmp_path):
+    c, g, _ = make([text("ok"), text("Nothing is recorded yet.")])
+    sid = "+201000000001"
+    c.post("/api/chat", data={"sessionId": sid, "clinical": json.dumps({"age": 52})})
+    assert sid in _saved(tmp_path)
+    r = c.delete("/api/patients/%2B201000000001")
+    assert r.status_code == 200 and r.json() == {"ok": True, "known": True}
+    assert sid not in _saved(tmp_path)
+    c.post("/api/chat", data={"sessionId": sid, "message": "What is recorded for her?"})      # the same phone number, added again
+    assert "No results yet for this patient." in g.requests[-1][0]["messages"][0]["content"]
+    assert c.delete("/api/patients/never-seen").json() == {"ok": True, "known": False}
+
+
+def test_removing_one_patient_keeps_the_others(tmp_path):
+    c = make([])[0]
+    c.app.state.sessions.put("a", {"clinical": {"x": 1}})
+    c.app.state.sessions.put("b", {"clinical": {"x": 2}})
+    c.delete("/api/patients/a")
+    assert list(_saved(tmp_path)) == ["b"]
+
+
+def test_demo_day_loads_nine_consistent_patients(tmp_path):
+    c = make([])[0]
+    ps = c.post("/api/demo").json()["patients"]
+    assert len(ps) == 9 and all(p["id"].startswith("demo-") for p in ps)
+    store = c.app.state.sessions
+    levels = [findings.status(store.get(p["id"]).last_results)["level"] for p in ps]
+    assert sorted(levels) == ["above"] * 3 + ["below"] * 3 + ["near"] * 3
+    for p in ps:                                                 # the screen and the assistant's record tell the same story
+        facts = store.get(p["id"]).last_results
+        assert bool(p["clinical"]) == ("clinical" in facts) and bool(p["mammo"]) == ("mammogram" in facts)
+        assert p["messages"][0]["role"] == "status" and "made up" in p["messages"][0]["text"]
+        assert p["messages"][-1]["text"].startswith(findings.status(facts)["en"])
+        assert p["film"] is None                                 # no images on this computer
+    assert set(_saved(tmp_path)) == {p["id"] for p in ps}
+
+
+def test_demo_day_leaves_real_patients_alone_and_can_be_removed(tmp_path):
+    c = make([])[0]
+    c.app.state.sessions.put("01000000000", {"clinical": {"x": 1}})
+    c.post("/api/demo")
+    c.post("/api/demo")                                          # loading twice starts the day over, no copies
+    assert len(_saved(tmp_path)) == 10
+    assert c.delete("/api/demo").json() == {"ok": True, "removed": 9}
+    assert list(_saved(tmp_path)) == ["01000000000"]
+
+
+def test_demo_films_come_only_from_the_demo_folder(tmp_path):
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "demo-1.jpg").write_bytes(b"\xff\xd8\xffx")
+    (tmp_path / "demo" / "secret.txt").write_text("x")
+    c = make([])[0]
+    mona = next(p for p in c.post("/api/demo").json()["patients"] if p["id"] == "demo-1")
+    assert mona["film"]["url"] == "/api/demo/films/demo-1.jpg" and len(mona["film"]["box"]) == 4
+    assert c.get(mona["film"]["url"]).status_code == 200
+    for bad in ("secret.txt", "demo-2.jpg", "..%2Fpatients.json", "demo-1.jpg%00"):
+        assert c.get("/api/demo/films/" + bad).status_code == 404
+
+
+def test_patients_and_demo_need_the_login(tmp_path):
+    c = _site(tmp_path, auth_user="himdal-admin", auth_hash=_HASH)
+    assert c.delete("/api/patients/x").status_code == 401
+    assert c.post("/api/demo").status_code == 401
+    assert c.get("/api/demo/films/demo-1.jpg").status_code == 401
